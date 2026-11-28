@@ -84,6 +84,43 @@ def test_once_only_targets_reserved_and_preserves_later_manual_edits(enabled):
     assert fake.get_order('future')['items'][0]['quantity'] == 3
 
 
+def test_discovery_lists_reserved_deliveries_with_automation_off_and_no_runs(enabled):
+    factory, fake = enabled
+    with factory() as db:
+        settings = db.scalar(select(OcadoReservedRules))
+        settings.enabled, settings.rules_json = 0, '[]'
+        db.commit()
+        result = reserved.overview(db, settings.account_id, fake, now=NOW)
+    assert result['enabled'] is False and result['runs'] == []
+    assert [(row['order_id'], row['rule_status']) for row in result['deliveries']] == [('reserved', 'no_rules')]
+    assert result['deliveries'][0]['recurring'] is True
+    assert not records(factory)
+    assert not fake.calls  # no cart read, edit, payment, or mutation just to discover
+
+
+@pytest.mark.parametrize('reason', ['disabled', 'queued', 'basket', 'closed', 'waiting', 'completed'])
+def test_overview_explains_why_detected_deliveries_are_not_processed(enabled, reason):
+    factory, fake = enabled
+    if reason == 'completed':
+        assert run(factory, fake)
+    with factory() as db:
+        settings = db.scalar(select(OcadoReservedRules))
+        if reason == 'disabled':
+            settings.enabled = 0
+        if reason == 'queued':
+            db.add(OcadoSharedQueue(account_id=settings.account_id, user_id=settings.user_id,
+                                    target_id='reserved', status='pending'))
+        if reason == 'basket':
+            fake.quantities = {'bread': 1}
+        if reason == 'closed':
+            fake.coming[1]['dates']['confirmOrderChangesBy'] = '2029-12-31T23:00:00Z'
+        db.commit()
+        before = list(fake.calls)
+        result = reserved.overview(db, settings.account_id, fake, now=NOW)
+    assert result['deliveries'][0]['rule_status'] == reason
+    assert all(call == 'cart_view' for call in fake.calls[len(before):])
+
+
 def test_already_matching_including_absent_zero_is_recorded_without_edit(enabled):
     factory, fake = enabled
     fake.coming[1]['items'][0]['quantity'] = 1
@@ -204,6 +241,51 @@ def test_api_rules_validate_quantities_scope_and_return_persistent_warnings(shar
     # Other authenticated household members see the same shared rules.
     current[0] = people[1]
     assert api.get(path).json()['rules'] == rules
+
+
+def test_api_discovery_works_before_any_rules_are_saved(shared_api):
+    api, fake, _, _, _ = shared_api
+    _login(api)
+    fake.coming = ReservedClient().coming
+    fake.calls.clear()
+    result = api.get('/api/ocado-shared/reserved').json()
+    assert [(row['order_id'], row['rule_status']) for row in result['deliveries']] == [('reserved', 'no_rules')]
+    assert result['rules'] == result['runs'] == []
+    assert not fake.calls
+
+
+def test_basket_exclusion_is_atomic_preserves_other_rules_and_does_not_enable_automation(shared_api):
+    api, fake, _, current, people = shared_api
+    _login(api)
+    path = '/api/ocado-shared/reserved'
+    existing = {'sku': 'bread', 'name': 'Bread', 'quantity': 2}
+    _post(api, path, json={'enabled': False, 'rules': [existing]})
+    before = api.get(path).json()['revision']
+    fake.calls.clear()
+    exclusion = {'sku': 'milk', 'name': 'Milk', 'quantity': 0}
+    result = _post(api, path + '/item', json=exclusion)
+    assert result.status_code == 200
+    assert result.json()['rules'] == [existing, exclusion]
+    assert result.json()['enabled'] is False and result.json()['revision'] != before
+    assert not fake.calls  # saving a rule never changes Ocado immediately
+    assert api.get('/api/ocado-shared/state').json()['reserved']['rules'] == [existing, exclusion]
+    current[0] = people[1]
+    assert api.get(path).json()['rules'] == [existing, exclusion]
+    result = _post(api, path + '/item', json={**exclusion, 'quantity': None})
+    assert result.json()['rules'] == [existing]
+    assert api.post(path + '/item', json={'account_id': 999, 'account_version': 0, **exclusion}).status_code == 409
+    for qty in [-1, 1.5, True, 51]:
+        assert _post(api, path + '/item', json={**exclusion, 'quantity': qty}).status_code == 422
+
+
+def test_removing_last_rule_disables_automation(shared_api):
+    api, _, _, _, _ = shared_api
+    _login(api)
+    path = '/api/ocado-shared/reserved'
+    rule = {'sku': 'milk', 'name': 'Milk', 'quantity': 0}
+    _post(api, path, json={'enabled': True, 'rules': [rule]})
+    result = _post(api, path + '/item', json={**rule, 'quantity': None}).json()
+    assert result['rules'] == [] and result['enabled'] is False
 
 
 def test_existing_database_gets_reserved_tables_through_migration(setup_shared):

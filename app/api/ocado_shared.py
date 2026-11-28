@@ -252,7 +252,9 @@ def state(session: Session = Depends(get_session), factory: sessionmaker[Session
         change_products = {line.sku: {"name": line.name, "image_url": line.image_url} for line in changes.lines}
         scope = _scope(session)
         earlier = upcoming[0] if order and upcoming and shared._date(upcoming[0]["dates"]["deliveryStartDate"]) < shared._date(order["dates"]["deliveryStartDate"]) else None
+        from app.ocado.reserved import snapshot
         return {**scope, "target_id": selected, "order": asdict(orders.summarise(order)) if order else None,
+                "reserved": snapshot(session, account.id),
                 "earlier_delivery": asdict(orders.summarise(earlier)) if earlier else None,
                 "basket": asdict(basket), "confirmed_lines": [asdict(line) for line in confirmed.lines], "confirmed_quantities": {line.sku: line.quantity for line in confirmed.lines},
                 "queue": {**queue, **scope}, "change_products": change_products}
@@ -512,10 +514,44 @@ class ReservedRulesIn(SelectionIn):
 
 @router.get("/reserved")
 def reserved_rules(session: Session = Depends(get_session)):
-    from app.ocado.reserved import snapshot
+    from app.ocado.reserved import overview
 
     with _operation(session):
         account = shared.require_account(session)
+        return {**_scope(session), **overview(session, account.id, shared.make_client(account.key))}
+
+
+class ReservedItemIn(SelectionIn):
+    sku: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9-]+$")
+    name: str = Field(min_length=1, max_length=500)
+    # Null restores Ocado's choice; zero excludes it from automatic deliveries.
+    quantity: int | None = Field(ge=0, le=50, strict=True)
+
+
+@router.post("/reserved/item", dependencies=[Depends(require_person)])
+def save_reserved_item(body: ReservedItemIn, session: Session = Depends(get_session),
+                       user: User = Depends(get_current_user)):
+    import json
+    from app.db.models import OcadoReservedRules
+    from app.ocado.reserved import snapshot
+
+    with _operation(session, blocking=False):
+        _check_selection(session, body)
+        account = shared.require_account(session)
+        row = session.scalar(select(OcadoReservedRules).where(OcadoReservedRules.account_id == account.id))
+        if row is None:
+            row = OcadoReservedRules(account_id=account.id, user_id=user.id, enabled=0, rules_json="[]")
+            session.add(row)
+        rules = json.loads(row.rules_json)
+        rules = [rule for rule in rules if rule["sku"] != body.sku]
+        if body.quantity is not None:
+            rules.append({"sku": body.sku, "name": body.name, "quantity": body.quantity})
+        if len(rules) > 200:
+            raise HTTPException(status_code=400, detail="You can save up to 200 Reserved rules")
+        row.user_id, row.rules_json = user.id, json.dumps(rules)
+        if not rules:
+            row.enabled = 0
+        session.commit()
         return {**_scope(session), **snapshot(session, account.id)}
 
 

@@ -185,7 +185,7 @@ export function useSharedShop() {
     }
   }, [acceptAuth, acceptQueue, refresh, reportError])
 
-  const mutate = useCallback(async (path, body, authMutation = false) => {
+  const mutate = useCallback(async (path, body, responseKind = 'queue') => {
     const ref = refs.current
     if (ref.writing) return false
     ref.writing = true
@@ -196,7 +196,11 @@ export function useSharedShop() {
     try {
       const next = await request(path, { body: { ...scope(ref.auth), ...body } })
       if (!ref.mounted) return false
-      if (authMutation) acceptAuth(next)
+      if (responseKind === 'reserved') {
+        if (!sameAccount(next, ref.auth)) throw new Error('The Ocado account changed. Refresh the shop.')
+        ref.state = ref.state ? { ...ref.state, reserved: next } : null
+        setState(ref.state)
+      } else if (responseKind === 'auth') acceptAuth(next)
       else acceptQueue(next)
       accepted = true
     } catch (failure) {
@@ -310,13 +314,14 @@ export function useSharedShop() {
   const undo = (actionId) => mutate('/queue/undo', { target_id: refs.current.queue?.target_id, action_id: actionId })
   const retry = (selection = {}) => mutate('/queue/retry', { ...scope(auth), ...selection, target_id: selection.target_id ?? refs.current.queue?.target_id })
   const check = (selection = {}) => mutate('/queue/check', { ...scope(auth), ...selection, target_id: selection.target_id ?? refs.current.queue?.target_id })
-  const authenticate = (path, body = {}) => mutate(path, { ...scope(auth), ...body }, true)
+  const authenticate = (path, body = {}) => mutate(path, { ...scope(auth), ...body }, 'auth')
+  const setReservedRule = (body) => mutate('/reserved/item', { ...scope(auth), ...body }, 'reserved')
   const targetId = state?.target_id ?? state?.queue?.target_id
   const otherDeliveryPending = Boolean(targetId) && ['pending', 'running', 'failed'].includes(queue?.status) && queue.target_id !== targetId
   // Quantity steppers stay usable while a write or refresh is in flight; setQuantity queues behind it.
   const quantityLocked = stale || !state || !canEditOrder(state?.order) || !targetId || queueBlocksEdits(queue, targetId) || accessExpired
   const locked = busy || syncing || quantityLocked
   const clearError = useCallback(() => setError(null), [])
-  const selectAccount = (id) => mutate('/account', { ...scope(auth), selected_account_id: Number(id) }, true)
-  return { selection: scope(auth), targetId, selectDelivery, otherDeliveryPending, selectAccount, auth, state, queue, error, busy, loading, syncing, stale, accessExpired, locked, quantityLocked, optimistic, setQuantity, refresh: refreshShop, action, addOffer, cancel, undo, retry, check, authenticate, reportError, clearError }
+  const selectAccount = (id) => mutate('/account', { ...scope(auth), selected_account_id: Number(id) }, 'auth')
+  return { selection: scope(auth), targetId, selectDelivery, otherDeliveryPending, selectAccount, auth, state, queue, error, busy, loading, syncing, stale, accessExpired, locked, quantityLocked, optimistic, setQuantity, setReservedRule, refresh: refreshShop, action, addOffer, cancel, undo, retry, check, authenticate, reportError, clearError }
 }

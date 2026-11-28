@@ -6,13 +6,15 @@ and warning rows are terminal, even when settings or order contents change.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+from dataclasses import asdict
 from datetime import datetime, timezone
 
 from sqlalchemy import select
 
 from app.db.models import OcadoReservedRules, OcadoReservedRun, OcadoSharedQueue
-from app.ocado import amend, shared
+from app.ocado import amend, orders, shared
 from app.ocado.sync import cart_quantities
 
 
@@ -20,11 +22,59 @@ def snapshot(db, account_id: int) -> dict:
     settings = db.scalar(select(OcadoReservedRules).where(OcadoReservedRules.account_id == account_id))
     runs = db.scalars(select(OcadoReservedRun).where(OcadoReservedRun.account_id == account_id)
                       .order_by(OcadoReservedRun.id.desc()).limit(30)).all()
-    return {"revision": f"{runs[0].id}:{runs[0].status}:{runs[0].updated_at.isoformat()}" if runs else None,
+    settings_revision = hashlib.sha256(f"{settings.enabled}:{settings.rules_json}".encode()).hexdigest() if settings else ""
+    run_revision = f"{runs[0].id}:{runs[0].status}:{runs[0].updated_at.isoformat()}" if runs else ""
+    return {"revision": f"{settings_revision}:{run_revision}" if settings or runs else None,
             "enabled": bool(settings and settings.enabled),
             "rules": json.loads(settings.rules_json) if settings else [],
             "runs": [{"order_id": row.order_id, "status": row.status, "warning": row.warning,
                       "updated_at": row.updated_at.isoformat()} for row in runs]}
+
+
+def is_reserved(order: dict) -> bool:
+    definition = order.get("recurringShoppingDefinition")
+    return isinstance(definition, dict) and bool(definition.get("definitionId"))
+
+
+def overview(db, account_id: int, client, *, now=None) -> dict:
+    """Discovery is independent of whether automatic adjustments are enabled.
+
+    A run records an attempted adjustment, not the existence of a delivery.
+    Reading this page never claims a run or opens an order-edit session.
+    """
+    now = now or datetime.now(timezone.utc)
+    result = snapshot(db, account_id)
+    runs = {run["order_id"]: run for run in result["runs"]}
+    pending = bool(db.scalar(select(OcadoSharedQueue.id).where(
+        OcadoSharedQueue.account_id == account_id,
+        OcadoSharedQueue.status.in_({"pending", "running", "failed"}))))
+    deliveries = []
+    for order in shared.upcoming_orders(client, now=now):
+        if not is_reserved(order):
+            continue
+        summary = orders.summarise(order)
+        run = runs.get(summary.order_id)
+        cutoff = shared._date(summary.edit_until)
+        if run:
+            status = run["status"]
+        elif not summary.editable or (cutoff and cutoff <= now):
+            status = "closed"
+        elif not result["rules"]:
+            status = "no_rules"
+        elif not result["enabled"]:
+            status = "disabled"
+        elif pending:
+            status = "queued"
+        else:
+            status = "waiting"
+        deliveries.append({**asdict(summary), "rule_status": status,
+                           "warning": run["warning"] if run else None})
+    # Explain why the worker is waiting instead of silently hiding deliveries.
+    if any(delivery["rule_status"] == "waiting" for delivery in deliveries) and cart_quantities(client.cart_view()):
+        for delivery in deliveries:
+            if delivery["rule_status"] == "waiting":
+                delivery["rule_status"] = "basket"
+    return {**result, "deliveries": deliveries}
 
 
 def step(factory, *, client_factory=None, now=None) -> bool:
@@ -45,8 +95,7 @@ def step(factory, *, client_factory=None, now=None) -> bool:
             for order in shared.upcoming_orders(client, now=now):
                 order_id = str(order.get("orderId") or "")
                 cutoff = shared._date((order.get("dates") or {}).get("confirmOrderChangesBy"))
-                if (not order_id or not isinstance(order.get("recurringShoppingDefinition"), dict)
-                        or not order["recurringShoppingDefinition"].get("definitionId") or order.get("editStatus") != "EDITABLE"
+                if (not order_id or not is_reserved(order) or order.get("editStatus") != "EDITABLE"
                         or (cutoff and cutoff <= now)):
                     continue
                 row = db.scalar(select(OcadoReservedRun).where(OcadoReservedRun.account_id == account.id,
