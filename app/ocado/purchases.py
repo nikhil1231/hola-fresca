@@ -138,7 +138,7 @@ def sync_account(account_key: str) -> None:
     """The heartbeat's hook: after a good check of ``account_key``, read its new orders."""
     from app.ocado.session import _default_account_factory, get_shared_session
 
-    with _default_account_factory(config.DB_PATH)() as db:
+    with _default_account_factory(None)() as db:
         account = db.scalar(select(RetailerAccount).where(RetailerAccount.retailer == RETAILER,
                                                           RetailerAccount.key == account_key))
         if account is None:
@@ -269,7 +269,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--no-describe", action="store_true", help="skip the packaging descriptions")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
-    with _default_account_factory(config.DB_PATH)() as db:
+    with _default_account_factory(None)() as db:
         accounts = db.scalars(select(RetailerAccount).where(RetailerAccount.retailer == RETAILER,
                                                             RetailerAccount.status == "connected")).all()
         result = sync(db, [(a, OcadoClient(get_shared_session(a.key))) for a in accounts],

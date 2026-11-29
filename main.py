@@ -54,6 +54,10 @@ async def lifespan(_app: FastAPI):
     from app.planner import warmup
     from app.ocado import shared_queue
 
+    from app.db import merge_sqlite
+
+    get_session_factory()  # init_db first: the merge needs the data_merges table
+    merge_sqlite.run_once()
     events.set_sink(events.db_sink(get_session_factory))
     warmup.start(get_session_factory)
     heartbeat.start()
@@ -185,6 +189,21 @@ app.add_middleware(_OcadoAppBoundaryMiddleware)
 @app.get("/api/health")
 def health_check() -> dict[str, str]:
     return {"status": "ok", "service": "HolaFresca"}
+
+
+@app.get("/api/data-merges")
+def data_merges() -> list[dict]:
+    """Which one-shot data copies have run, and their per-table counts (read-only)."""
+    import json
+
+    from sqlalchemy import select
+
+    from app.api.deps import get_session_factory
+    from app.db.models import DataMerge
+
+    with get_session_factory()() as db:
+        return [{"name": m.name, "done_at": m.done_at.isoformat(), "summary": json.loads(m.summary)}
+                for m in db.scalars(select(DataMerge))]
 
 
 # Serve the built single-page app on the same origin as the API, so one server

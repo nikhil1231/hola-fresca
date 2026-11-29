@@ -271,7 +271,7 @@ def account_dir(account_id: str) -> Path:
 
 
 @lru_cache(maxsize=4)
-def _default_account_factory(db_path: Path) -> sessionmaker[Session]:
+def _default_account_factory(db_path: Path | None = None) -> sessionmaker[Session]:
     """A registry factory for non-API callers such as catalogue refresh jobs."""
     from app.db.session import init_db, make_engine, make_session_factory
 
@@ -306,7 +306,7 @@ def _account_config(
     *,
     factory: sessionmaker[Session] | None = None,
 ) -> config.OcadoAccountConfig:
-    factory = factory or _default_account_factory(config.DB_PATH)
+    factory = factory or _default_account_factory(None)
     with factory() as db:
         query = select(RetailerAccount).where(RetailerAccount.retailer == "ocado")
         if account_id is not None:
@@ -353,7 +353,7 @@ def get_account_runtime(
 def list_account_runtimes(
     *, factory: sessionmaker[Session] | None = None
 ) -> list[OcadoAccountRuntime]:
-    factory = factory or _default_account_factory(config.DB_PATH)
+    factory = factory or _default_account_factory(None)
     with factory() as db:
         account_ids = list(
             db.scalars(

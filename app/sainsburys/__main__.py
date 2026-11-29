@@ -36,7 +36,7 @@ def _registry_accounts() -> list[tuple[str, str | None]]:
     from app.db.models import RetailerAccount
     from app.db.session import init_db, make_engine, make_session_factory
 
-    engine = make_engine(config.DB_PATH)
+    engine = make_engine()
     init_db(engine)
     with make_session_factory(engine)() as db:
         return [

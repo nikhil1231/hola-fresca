@@ -1433,3 +1433,13 @@ for _planner_revision_ddl in create_trigger_statements():
     event.listen(Base.metadata, "after_create", DDL(_planner_revision_ddl).execute_if(dialect="sqlite"))
 for _planner_revision_ddl in create_trigger_statements_postgres():
     event.listen(Base.metadata, "after_create", DDL(_planner_revision_ddl).execute_if(dialect="postgresql"))
+
+
+class DataMerge(Base):
+    """A one-shot data copy that has run, so it never runs twice (see app/db/merge_sqlite.py)."""
+
+    __tablename__ = "data_merges"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    done_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    summary: Mapped[str] = mapped_column(Text)

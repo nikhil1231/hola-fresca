@@ -132,3 +132,25 @@ def test_the_matcher_buys_what_the_household_buys_most(factory):
         set_pack_preference(s, me, "name:oat milk", "cheap")
         s.commit()
         assert top_up.pick(s, found, me, household=[me])[0].sku == "cheap"  # a standing choice still wins
+
+
+def test_sync_account_uses_the_configured_database_not_a_sqlite_path(monkeypatch):
+    """With DATABASE_URL set, the heartbeat's sync must open Postgres: it asks for no explicit path
+    (an explicit path means a SQLite file, which the API never reads)."""
+    from app.db import session as db_session
+    from app.ocado import session as ocado_session
+
+    asked = []
+
+    def fake_make_engine(path=None):
+        asked.append(path)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@db/holafresca")
+    monkeypatch.setattr(db_session, "make_engine", fake_make_engine)
+    ocado_session._default_account_factory.cache_clear()
+    try:
+        purchases.sync_account("anuja")
+    except RuntimeError:
+        pass
+    assert asked == [None]

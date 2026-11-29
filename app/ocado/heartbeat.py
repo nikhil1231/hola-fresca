@@ -234,7 +234,7 @@ class Heartbeat:
         from app.ocado.session import _default_account_factory
 
         try:
-            with _default_account_factory(config.DB_PATH)() as db:
+            with _default_account_factory(None)() as db:
                 account = db.scalar(select(RetailerAccount).where(
                     RetailerAccount.retailer == "ocado", RetailerAccount.key == account_id))
                 if account is not None:
