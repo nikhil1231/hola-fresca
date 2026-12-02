@@ -557,3 +557,123 @@ def test_refresh_waf_token_leaves_a_login_in_progress_alone():
 
     assert auth.refresh_waf_token(FakeSession()) is False
     assert worker.jobs == 0
+
+
+class _FakeCdpPage:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeCdpContext:
+    def __init__(self):
+        self.closed = False
+        self.page = _FakeCdpPage()
+        self.cleared = []
+
+    def new_page(self):
+        return self.page
+
+    def close(self):
+        self.closed = True
+
+    def clear_cookies(self, **kwargs):
+        self.cleared.append(kwargs)
+
+
+class _FakeCdpBrowser:
+    def __init__(self):
+        self.contexts = [_FakeCdpContext()]
+        self.disconnected = False
+
+    def close(self):
+        self.disconnected = True
+
+
+class _FakePlaywright:
+    def __init__(self, browser):
+        self.browser = browser
+        self.connected_to = None
+        self.stopped = False
+        outer = self
+
+        class Chromium:
+            def connect_over_cdp(self, url, timeout=None):
+                outer.connected_to = url
+                return outer.browser
+
+            def launch_persistent_context(self, *a, **k):  # pragma: no cover
+                raise AssertionError("must not launch a browser when a CDP url is set")
+
+        self.chromium = Chromium()
+
+    def stop(self):
+        self.stopped = True
+
+
+def _patch_playwright(monkeypatch, fake):
+    import sys
+    import types
+
+    module = types.ModuleType("playwright.sync_api")
+    module.sync_playwright = lambda: types.SimpleNamespace(start=lambda: fake)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", module)
+
+
+def test_cdp_worker_uses_the_remote_profile_and_leaves_it_running(monkeypatch):
+    browser = _FakeCdpBrowser()
+    fake = _FakePlaywright(browser)
+    _patch_playwright(monkeypatch, fake)
+    worker = auth_module._BrowserWorker(None, True, "http://ocado-browser-x:9223")
+
+    page = worker.start_browser()
+    assert fake.connected_to == "http://ocado-browser-x:9223"
+    assert page is browser.contexts[0].page
+    assert worker.context is browser.contexts[0]
+
+    worker.stop_browser()
+    assert page.closed, "the tab this job opened is closed"
+    assert browser.disconnected and fake.stopped
+    assert not browser.contexts[0].closed, "the remote browser's own window stays open"
+
+
+def test_ladder_with_cdp_url_needs_no_profile_dir():
+    auth = AuthLadder(profile_dir=None, headless=True, cdp_url="http://ocado-browser-x:9223")
+    assert auth.worker.cdp_url == "http://ocado-browser-x:9223"
+
+
+def test_forget_clears_only_ocado_cookies_in_the_remote_browser(monkeypatch):
+    browser = _FakeCdpBrowser()
+    _patch_playwright(monkeypatch, _FakePlaywright(browser))
+    auth = AuthLadder(profile_dir=None, headless=True, cdp_url="http://ocado-browser-x:9223")
+
+    class Session:
+        forgotten = False
+
+        def forget(self):
+            self.forgotten = True
+
+    session = Session()
+    auth.forget(session)
+    assert session.forgotten
+    (cleared,) = browser.contexts[0].cleared
+    pattern = cleared["domain"]
+    assert pattern.search("www.ocado.com") and pattern.search(".ocado.com")
+    assert not pattern.search("google.com")
+
+
+def test_cdp_url_comes_from_the_account_env(monkeypatch):
+    from app import config
+
+    monkeypatch.setenv("OCADO_NIKHIL_BROWSER_CDP_URL", "http://ocado-browser-nikhil:9223")
+    assert config.ocado_browser_cdp_url("nikhil") == "http://ocado-browser-nikhil:9223"
+    assert config.ocado_browser_cdp_url("anuja") is None
+
+
+def test_cdp_endpoint_resolves_container_names(monkeypatch):
+    monkeypatch.setattr(auth_module.socket, "gethostbyname", lambda host: "10.231.0.5")
+    assert auth_module.cdp_endpoint("http://ocado-browser-nikhil:9223") == "http://10.231.0.5:9223"
+    assert auth_module.cdp_endpoint("http://localhost:9222") == "http://localhost:9222"
+    assert auth_module.cdp_endpoint("wss://remote.example/cdp?t=1") == "wss://remote.example/cdp?t=1"

@@ -278,6 +278,18 @@ OCADO_LOGIN_HEADLESS = os.environ.get("OCADO_LOGIN_HEADLESS", "1").lower() not i
 }
 
 
+def ocado_browser_cdp_url(account_id: str) -> str | None:
+    """The CDP address of this account's own long-running browser, if it has one.
+
+    ``OCADO_<ACCOUNT>_BROWSER_CDP_URL`` (e.g. ``http://ocado-browser-nikhil:9223``)
+    points at a headed Chromium on a virtual display with a profile of its own,
+    the same build as Dash's browser: Ocado's bot checks pass a real, long-lived
+    browser far more often than a freshly launched headless one. Unset, login
+    launches Playwright's Chromium against the local profile as before.
+    """
+    return os.environ.get(f"{_account_env_prefix(account_id)}_BROWSER_CDP_URL") or None
+
+
 def db_url(path: Path | None = None) -> str:
     """The SQLAlchemy URL of the database: DATABASE_URL (Postgres, since 2026-11-18) unless a SQLite
     ``path`` is asked for (tests and tools that still read a SQLite file)."""

@@ -96,8 +96,17 @@ def _checkout_request(route: Any, client: Any, body: dict, order_id: str,
 def _browser_checkout(client: Any, body: dict, order_id: str) -> dict[str, Any]:
     from playwright.sync_api import sync_playwright
 
+    # The account's own headed browser when it has one (see config.ocado_browser_cdp_url):
+    # a throwaway context in it, so the checkout runs where Ocado's bot checks pass.
+    cdp_url = getattr(getattr(client.session, "auth", None), "cdp_url", None)
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True, args=["--disable-dev-shm-usage"])
+        if cdp_url:
+            from app.ocado.auth import cdp_endpoint
+
+            browser = playwright.chromium.connect_over_cdp(cdp_endpoint(cdp_url), timeout=20_000)
+        else:
+            browser = playwright.chromium.launch(headless=True, args=["--disable-dev-shm-usage"])
+        context = None
         try:
             context = browser.new_context()
             context.add_cookies(_cookies(client))
@@ -105,7 +114,9 @@ def _browser_checkout(client: Any, body: dict, order_id: str) -> dict[str, Any]:
             page.set_default_timeout(2000)
             return _native_checkout(page, client, body, order_id)
         finally:
-            browser.close()
+            if context is not None:
+                context.close()
+            browser.close()   # over CDP this only disconnects
 
 
 def _native_checkout(page: Any, client: Any, body: dict, order_id: str) -> dict[str, Any]:

@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import logging
 import queue
+import re
+import socket
 import threading
 import time
+import urllib.parse
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -132,6 +135,20 @@ OTP_SUBMIT_SELECTORS = (
 )
 
 
+def cdp_endpoint(url: str) -> str:
+    """Chromium only answers CDP when the Host header is an IP or localhost, so a
+    container name (``http://ocado-browser-nikhil:9223``) is resolved to its address
+    first, at connect time: the address changes whenever the container is recreated."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "http" or not parts.hostname or parts.hostname == "localhost":
+        return url
+    try:
+        ip = socket.gethostbyname(parts.hostname)
+    except OSError:
+        return url
+    return parts._replace(netloc=f"{ip}:{parts.port}" if parts.port else ip).geturl()
+
+
 class AuthState(StrEnum):
     LOGGED_OUT = "logged_out"
     NEEDS_PASSWORD = "needs_password"
@@ -183,9 +200,14 @@ class _Job:
 class _BrowserWorker:
     """Owns the Playwright objects, and runs every browser job on one thread."""
 
-    def __init__(self, profile_dir: Path, headless: bool):
+    def __init__(self, profile_dir: Path | None, headless: bool, cdp_url: str | None = None):
         self.profile_dir = profile_dir
         self.headless = headless
+        #: When set, drive this already-running browser (its own profile, headed on
+        #: a virtual display) instead of launching one. It outlives this process,
+        #: so stopping only closes the tab opened here and disconnects.
+        self.cdp_url = cdp_url
+        self._browser: Any = None
         self._queue: queue.Queue[_Job | None] = queue.Queue()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -245,8 +267,23 @@ class _BrowserWorker:
         except ImportError as exc:  # pragma: no cover
             raise RuntimeError("playwright is required for Ocado login") from exc
 
-        self.profile_dir.mkdir(parents=True, exist_ok=True)
         self._playwright = sync_playwright().start()
+        if self.cdp_url:
+            try:
+                self._browser = self._playwright.chromium.connect_over_cdp(
+                    cdp_endpoint(self.cdp_url), timeout=20_000
+                )
+            except Exception:
+                self._playwright.stop()
+                self._playwright = None
+                raise
+            # The browser's own persistent context: that is where its profile's
+            # cookies (and Ocado's trust in it) live.
+            self._context = self._browser.contexts[0]
+            self._page = self._context.new_page()
+            return self._page
+        assert self.profile_dir is not None
+        self.profile_dir.mkdir(parents=True, exist_ok=True)
         try:
             self._context = self._playwright.chromium.launch_persistent_context(
                 str(self.profile_dir), headless=self.headless, channel="chrome"
@@ -259,6 +296,18 @@ class _BrowserWorker:
         return self._page
 
     def stop_browser(self) -> None:
+        if self._browser is not None:
+            # Close the tab this job opened, then disconnect. Never close the
+            # context: that would be the remote browser's own window.
+            for closer in (getattr(self._page, "close", None), self._browser.close):
+                if closer is None:
+                    continue
+                try:
+                    closer()
+                except Exception:  # pragma: no cover - already gone
+                    pass
+            self._browser = None
+            self._context = None
         if self._context is not None:
             try:
                 self._context.close()
@@ -288,6 +337,9 @@ class AuthLadder:
     #: drive, and recreate, a 90MB profile directory that nothing reads.
     profile_dir: Path | None = None
     headless: bool | None = None
+    #: This account's long-running browser (``config.ocado_browser_cdp_url``).
+    #: When set it is used instead of launching one against ``profile_dir``.
+    cdp_url: str | None = None
     #: Where to read the emailed code from. ``None`` means ask a human for it.
     otp_mailbox: otp_mail.MailboxConfig | None = None
     #: What distinguishes this account's mail in a mailbox shared by both.
@@ -319,7 +371,7 @@ class AuthLadder:
     @property
     def worker(self) -> _BrowserWorker:
         if self._worker is None:
-            if self.profile_dir is None:
+            if self.profile_dir is None and not self.cdp_url:
                 # Better here than three frames down inside Playwright, and far
                 # better than the old fallback, which quietly drove a profile
                 # shared by every account on the box.
@@ -327,7 +379,7 @@ class AuthLadder:
                     "this Ocado ladder has no browser profile directory, so it "
                     "cannot sign in; build it with profile_dir set"
                 )
-            self._worker = _BrowserWorker(self.profile_dir, bool(self.headless))
+            self._worker = _BrowserWorker(self.profile_dir, bool(self.headless), self.cdp_url)
         return self._worker
 
     def _record(
@@ -721,6 +773,21 @@ class AuthLadder:
         self.state = AuthState.LOGGED_OUT
         self.stage = AuthStage.IDLE
         session.forget()
+        if self.cdp_url:
+            # The profile lives in the other container: clear Ocado's cookies
+            # through the browser itself, leaving the rest of its identity alone.
+            def job(worker: _BrowserWorker) -> None:
+                try:
+                    worker.start_browser()
+                    worker.context.clear_cookies(domain=re.compile(r"(^|\.)ocado\.com$"))
+                finally:
+                    worker.stop_browser()
+
+            try:
+                self.worker.submit(job)
+            except Exception:  # noqa: BLE001 - the jar is already gone; log and move on
+                log.warning("ocado auth: could not clear the browser's Ocado cookies", exc_info=True)
+            return
         if self.profile_dir is not None and self.profile_dir.exists():
             for name in ("Cookies", "Cookies-journal"):
                 for path in self.profile_dir.rglob(name):
