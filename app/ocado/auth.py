@@ -581,9 +581,11 @@ class AuthLadder:
             finally:
                 worker.stop_browser()
 
-        if self.stage != AuthStage.IDLE or self.state in (AuthState.NEEDS_PASSWORD, AuthState.AWAITING_OTP):
+        if self.stage != AuthStage.IDLE or self.state == AuthState.AWAITING_OTP:
             # The visit closes the browser when it is done, which would end a
-            # login that is waiting on a code in it.
+            # login that is waiting on a code in it. NEEDS_PASSWORD is not that:
+            # no browser is open, and refusing here turned every challenged
+            # search into a 3-minute pause for as long as the login was lapsed.
             return False
         with self._waf_lock:
             now = time.monotonic()

@@ -726,3 +726,13 @@ def test_stored_login_comes_from_the_account_env(monkeypatch):
     monkeypatch.delenv("OCADO_ANUJA_PASSWORD", raising=False)
     assert config.ocado_stored_login("nikhil") == ("n@x", "secret")
     assert config.ocado_stored_login("anuja") is None
+
+
+def test_waf_refresh_still_runs_while_the_login_is_lapsed():
+    # No browser is open in NEEDS_PASSWORD, so nothing to protect; refusing here
+    # meant every challenged search paused for 3 minutes instead of recovering.
+    worker = _WafWorker()
+    auth = _waf_ladder(worker)
+    auth.state = AuthState.NEEDS_PASSWORD
+    assert auth.refresh_waf_token(FakeSession()) is True
+    assert worker.jobs == 1
