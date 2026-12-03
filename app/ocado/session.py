@@ -339,6 +339,7 @@ def get_account_runtime(
     auth = AuthLadder(
         profile_dir=root / "browser-profile",
         cdp_url=config.ocado_browser_cdp_url(account.id),
+        stored_login=config.ocado_stored_login(account.id),
         otp_markers=account.otp_markers,
         account_id=account.id,
         # Imported here rather than at module scope: app.ocado.events imports the

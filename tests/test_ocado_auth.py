@@ -677,3 +677,52 @@ def test_cdp_endpoint_resolves_container_names(monkeypatch):
     assert auth_module.cdp_endpoint("http://ocado-browser-nikhil:9223") == "http://10.231.0.5:9223"
     assert auth_module.cdp_endpoint("http://localhost:9222") == "http://localhost:9222"
     assert auth_module.cdp_endpoint("wss://remote.example/cdp?t=1") == "wss://remote.example/cdp?t=1"
+
+
+class _StoredLoginLadder(AuthLadder):
+    """Quiet rungs fail; records what the full login was called with."""
+
+    def try_silent(self, session, *, trigger="request"):
+        return False
+
+    def start_login(self, session, *, email, password, trigger="request"):
+        self.logins = getattr(self, "logins", []) + [(email, password, trigger)]
+        self.state = AuthState.READY
+        return self.state
+
+
+def _stored(**kw):
+    kw.setdefault("otp_mailbox", MailboxConfig(host="imap.example", port=993, user="u", password="p"))
+    return _StoredLoginLadder(profile_dir=None, headless=True, stored_login=("me@x", "pw"), **kw)
+
+
+def test_stored_login_signs_in_when_quiet_rungs_fail():
+    auth = _stored()
+    state = auth.ensure_authenticated(object(), trust_existing=False, trigger="heartbeat")
+    assert state == AuthState.READY
+    assert auth.logins == [("me@x", "pw", "heartbeat:unattended")]
+
+
+def test_stored_login_is_rate_limited():
+    auth = _stored()
+    auth.ensure_authenticated(object(), trust_existing=False)
+    auth.state = AuthState.LOGGED_OUT
+    assert auth.ensure_authenticated(object(), trust_existing=False) == AuthState.NEEDS_PASSWORD
+    assert len(auth.logins) == 1
+
+
+def test_stored_login_needs_a_mailbox_for_the_code():
+    auth = _StoredLoginLadder(profile_dir=None, headless=True, stored_login=("me@x", "pw"))
+    auth.otp_mailbox = None
+    assert auth.ensure_authenticated(object(), trust_existing=False) == AuthState.NEEDS_PASSWORD
+    assert not getattr(auth, "logins", [])
+
+
+def test_stored_login_comes_from_the_account_env(monkeypatch):
+    from app import config
+
+    monkeypatch.setenv("OCADO_NIKHIL_EMAIL", "n@x")
+    monkeypatch.setenv("OCADO_NIKHIL_PASSWORD", "secret")
+    monkeypatch.delenv("OCADO_ANUJA_PASSWORD", raising=False)
+    assert config.ocado_stored_login("nikhil") == ("n@x", "secret")
+    assert config.ocado_stored_login("anuja") is None

@@ -45,6 +45,11 @@ BASE_URL = "https://www.ocado.com"
 #: Rung 1 is untouched by this: it is one cheap HTTP request and may run freely.
 SILENT_MIN_INTERVAL_S = 3600.0
 
+#: The shortest gap between two full logins made with the stored password and no
+#: one asking. Each one makes Ocado email a code, so a login that keeps failing
+#: costs at most a few mails a day instead of one per heartbeat or retry.
+UNATTENDED_LOGIN_MIN_INTERVAL_S = 6 * 3600.0
+
 #: The shortest gap between two browser visits that fetch a fresh WAF token.
 #: The token is short-lived, so an active shopper needs a new one every few
 #: minutes; this only stops a refresh that keeps failing from becoming a
@@ -340,6 +345,11 @@ class AuthLadder:
     #: This account's long-running browser (``config.ocado_browser_cdp_url``).
     #: When set it is used instead of launching one against ``profile_dir``.
     cdp_url: str | None = None
+    #: The login kept in the env file (``config.ocado_stored_login``). Used when a
+    #: call brings no credentials and the quiet rungs fail, so the session signs
+    #: itself back in; at most once per ``UNATTENDED_LOGIN_MIN_INTERVAL_S``, and
+    #: only with an OTP mailbox to read the code from.
+    stored_login: tuple[str, str] | None = field(default=None, repr=False)
     #: Where to read the emailed code from. ``None`` means ask a human for it.
     otp_mailbox: otp_mail.MailboxConfig | None = None
     #: What distinguishes this account's mail in a mailbox shared by both.
@@ -361,6 +371,9 @@ class AuthLadder:
     _last_waf_at: float | None = field(default=None, repr=False)
     _last_waf_ok: bool = field(default=False, repr=False)
     _waf_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    #: Monotonic stamp of the last unattended login, for UNATTENDED_LOGIN_MIN_INTERVAL_S.
+    _last_unattended_at: float | None = field(default=None, repr=False)
+    _unattended_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
         if self.headless is None:
@@ -453,15 +466,42 @@ class AuthLadder:
                 self.state = AuthState.READY
                 return self.state
             if not email or not password:
-                log.info("ocado auth: quiet refresh exhausted, a password is needed")
-                self.state = AuthState.NEEDS_PASSWORD
-                return self.state
+                if self._claim_unattended_login(trigger):
+                    email, password = self.stored_login  # type: ignore[misc]
+                    trigger = f"{trigger}:unattended"
+                    log.info("ocado auth: quiet refresh exhausted, signing in with the stored login")
+                else:
+                    log.info("ocado auth: quiet refresh exhausted, a password is needed")
+                    self.state = AuthState.NEEDS_PASSWORD
+                    return self.state
             log.info("ocado auth: silent refresh failed, falling back to full login")
             return self.start_login(
                 session, email=email, password=password, trigger=trigger
             )
         finally:
             self.stage = AuthStage.IDLE
+
+    def _claim_unattended_login(self, trigger: str) -> bool:
+        """Whether this call may sign in with the stored login, and if so, book it."""
+        if not self.stored_login:
+            return False
+        if self.otp_mailbox is None:
+            self._record("login", "skipped", trigger=trigger, detail="no OTP mailbox for an unattended login")
+            return False
+        with self._unattended_lock:
+            now = time.monotonic()
+            if (
+                self._last_unattended_at is not None
+                and now - self._last_unattended_at < UNATTENDED_LOGIN_MIN_INTERVAL_S
+            ):
+                log.info(
+                    "ocado auth: skipping unattended login, last one was %.0fs ago (min %.0fs)",
+                    now - self._last_unattended_at,
+                    UNATTENDED_LOGIN_MIN_INTERVAL_S,
+                )
+                return False
+            self._last_unattended_at = now
+            return True
 
     def try_silent(self, session: "OcadoSession", *, trigger: str = "request") -> bool:
         """Re-auth with no password, if the upstream SSO session is still alive.

@@ -192,10 +192,12 @@ class Heartbeat:
     # -- running -----------------------------------------------------------
 
     def check_account(self, account_id: str) -> None:
-        """One quiet check. Never escalates past the silent refresh.
+        """One quiet check. Supplies no credentials itself.
 
-        No credentials are supplied here, which is the whole safety story: rung
-        3 emails a one-time code, and a background timer must never reach it.
+        Rung 3 emails a one-time code, so the timer never brings a password. The
+        ladder may still use the login kept in the env file, at most once per
+        ``auth.UNATTENDED_LOGIN_MIN_INTERVAL_S``: that cap, not this call, is what
+        keeps a failing login from mailing a code every check.
         """
         from app.ocado.session import get_account_runtime
 

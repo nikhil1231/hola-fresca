@@ -278,6 +278,19 @@ OCADO_LOGIN_HEADLESS = os.environ.get("OCADO_LOGIN_HEADLESS", "1").lower() not i
 }
 
 
+def ocado_stored_login(account_id: str) -> tuple[str, str] | None:
+    """The Ocado login kept in the env file for this account, if both halves are.
+
+    ``OCADO_<ACCOUNT>_EMAIL`` and ``OCADO_<ACCOUNT>_PASSWORD``. With these and the
+    OTP mailbox, a session that lapsed past the quiet refresh signs itself back in
+    (rate-limited in the auth ladder), instead of waiting for someone to log in.
+    """
+    prefix = _account_env_prefix(account_id)
+    email = (os.environ.get(f"{prefix}_EMAIL") or "").strip()
+    password = os.environ.get(f"{prefix}_PASSWORD") or ""
+    return (email, password) if email and password else None
+
+
 def ocado_browser_cdp_url(account_id: str) -> str | None:
     """The CDP address of this account's own long-running browser, if it has one.
 
