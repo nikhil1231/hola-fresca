@@ -268,7 +268,7 @@ _search_cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 
 
 @router.get("/search")
-def search(q: str, session: Session = Depends(get_session)):
+def search(q: str, session: Session = Depends(get_session), retailer: str = Depends(get_active_retailer)):
     q = q.strip()
     if not q:
         raise HTTPException(status_code=400, detail="Search for something")
@@ -285,6 +285,7 @@ def search(q: str, session: Session = Depends(get_session)):
             if len(_search_cache) >= _SEARCH_CACHE_MAX:
                 _search_cache.pop(next(iter(_search_cache)))
             _search_cache[key] = cached = (now, products)
+        shared.remember_products(session, cached[1], retailer=retailer)
         return {**_scope(session), "query": q, "products": cached[1]}
 
 
@@ -327,10 +328,12 @@ def slots(session: Session = Depends(get_session), factory: sessionmaker[Session
 
 
 @router.get("/offers/{offer_id}")
-def offer(offer_id: UUID, session: Session = Depends(get_session)):
+def offer(offer_id: UUID, session: Session = Depends(get_session), retailer: str = Depends(get_active_retailer)):
     with _operation(session):
         client = shared.make_client(shared.require_account(session).key)
-        return {**_scope(session), **shared.promotion(client, str(offer_id))}
+        promotion = shared.promotion(client, str(offer_id))
+        shared.remember_products(session, [p for group in promotion["groups"] for p in group["products"]], retailer=retailer)
+        return {**_scope(session), **promotion}
 
 
 class _Action(SelectionIn):

@@ -252,37 +252,58 @@ def project(basket: shop.Basket, actions: list[dict]) -> shop.Basket:
     return replace(basket, lines=tuple(lines.values()))
 
 
+def remember_products(session: Session, products: list[dict], *, retailer: str) -> None:
+    """Keep details already seen in search, even if a later bulk read fails."""
+    if not products:
+        return
+    known = {p.sku: p for p in session.scalars(select(Product).where(
+        Product.retailer == retailer, Product.sku.in_([p["sku"] for p in products])
+    ))}
+    for product in products:
+        cached = known.get(product["sku"])
+        if cached is None:
+            cached = Product(retailer=retailer, sku=product["sku"], name=product["name"])
+            session.add(cached)
+            known[cached.sku] = cached
+        for source, target in (("name", "name"), ("image_url", "image_url"),
+                               ("category", "category"), ("pack", "pack_size_raw"),
+                               ("price", "price"), ("base_price", "base_price")):
+            if product.get(source) is not None or (source == "base_price" and source in product and product.get("price") is not None):
+                setattr(cached, target, product[source])
+    session.commit()
+
+
 def decorate(basket: shop.Basket, client: OcadoClient, session: Session, *, retailer: str) -> shop.Basket:
-    """Catalogue categories for all lines, plus missing pictures and offers; prices stay live."""
+    """Fill product details without replacing confirmed totals with unit prices."""
     if not basket.lines:
         return basket
     known = {p.sku: p for p in session.scalars(select(Product).where(
         Product.retailer == retailer, Product.sku.in_([line.sku for line in basket.lines])
     ))}
-    # Delivery lines come with pictures but no aisle, so look up what the catalogue lacks.
     missing = [line.sku for line in basket.lines
-               if not line.image_url or not (line.category or (known[line.sku].category if line.sku in known else None))]
+               if not line.image_url
+               or not (line.category or (known[line.sku].category if line.sku in known else None))
+               or (line.cost is None and line.price is None and not (line.sku in known and known[line.sku].price is not None))]
     found = {}
     try:
         if missing:
             found = {p.sku: p for p in shop.search_results({"products": client.products(missing)}, len(missing))}
     except Exception as exc:
         log.info("Shared basket decoration unavailable: %s", exc)
+    if found:
+        remember_products(session, [asdict(p) for p in found.values()], retailer=retailer)
     lines = []
     for line in basket.lines:
         product, cached = found.get(line.sku), known.get(line.sku)
         category = line.category or (product.category if product else None) or (cached.category if cached else None)
         category = shop.frozen_category(category, bool(cached and cached.is_frozen))
-        line = replace(line, category=category)
-        if line.image_url:
-            lines.append(line)
-        elif product:
-            lines.append(replace(line, name=product.name, image_url=product.image_url,
-                                 pack=product.pack, offers=product.offers))
-        elif cached:
-            lines.append(replace(line, image_url=cached.image_url, pack=cached.pack_size_raw))
-        else:
-            lines.append(line)
+        price = product.price if product and product.price is not None else cached.price if cached else None
+        lines.append(replace(line,
+            name=product.name if product else line.name or (cached.name if cached else None),
+            image_url=line.image_url or (product.image_url if product else None) or (cached.image_url if cached else None),
+            pack=line.pack or (product.pack if product else None) or (cached.pack_size_raw if cached else None),
+            offers=line.offers or (product.offers if product else ()), category=category,
+            price=price if price is not None else line.price))
     return replace(basket, lines=tuple(lines))
 
 

@@ -1197,3 +1197,50 @@ def test_search_repeats_are_answered_from_memory_and_a_challenge_is_a_429(shared
     refused = api.get("/api/ocado-shared/search?q=bread")
     assert refused.status_code == 429
     assert "browser check" in refused.json()["detail"]
+
+
+def test_pending_additions_keep_search_details_when_bulk_lookup_fails(shared_api, monkeypatch):
+    api, fake, _, _, _ = shared_api
+    _login(api)
+    ocado_shared._search_cache.clear()
+    fake.search = lambda query, size=20: {"products": [{
+        "productId": "seasoning", "name": "Schwartz Garlic Italian Seasoning Jar",
+        "price": {"amount": "2.25"}, "packSizeDescription": "45g",
+        "image": {"src": "seasoning.jpg"}, "category": "Food Cupboard > Herbs & Spices",
+    }]}
+    product = api.get("/api/ocado-shared/search?q=Italian%20seasoning").json()["products"][0]
+
+    def unavailable(skus):
+        raise RuntimeError("Bulk products temporarily unavailable")
+
+    monkeypatch.setattr(fake, "products", unavailable, raising=False)
+    _post(api, "/api/ocado-shared/actions", json={"target_id": "cart", **_quantity("seasoning", 2)})
+    ocado_shared._search_cache.clear()  # Details survive a process/cache reset too.
+    for _ in range(2):
+        state = api.get("/api/ocado-shared/state").json()
+        added = next(line for line in state["basket"]["lines"] if line["sku"] == "seasoning")
+        assert added["price"] == 2.25 and added["cost"] is None
+        assert added["image_url"] == product["image_url"]
+        assert added["category"] == product["category"] and added["pack"] == "45g"
+        assert added["quantity"] == 2
+        assert state["basket"]["total"] == 3.0
+        assert "start_edit" not in fake.calls and "checkout" not in fake.calls
+
+
+def test_partial_live_details_do_not_erase_cached_metadata(factory):
+    from app.ocado import shop
+    with factory() as db:
+        db.add(Product(retailer="ocado", sku="salt", name="Saxa Table Salt", image_url="salt.jpg",
+                       category="Food Cupboard", price=1.2, pack_size_raw="750g"))
+        db.add(Product(retailer="sainsburys", sku="salt", name="Other salt", price=99))
+        db.commit()
+        shared.remember_products(db, [{"sku": "salt", "name": "Saxa Table Salt", "image_url": None,
+                                      "category": None, "price": 1.3}], retailer="ocado")
+        class Products:
+            def products(self, skus):
+                return []
+        result = shared.decorate(shop.Basket((shop.Line("salt", "Saxa Table Salt", 1, None),), 3, False),
+                                 Products(), db, retailer="ocado")
+        assert result.lines[0].image_url == "salt.jpg"
+        assert result.lines[0].category == "Food Cupboard"
+        assert result.lines[0].price == 1.3 and result.lines[0].cost is None

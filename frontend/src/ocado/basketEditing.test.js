@@ -51,3 +51,26 @@ test('optimistic edits show immediately over the confirmed and queued basket', (
   assert.equal(basketEditing(state, queue(3), 'next', { milk: { sku: 'milk', quantity: 2, target: 'next' } })[0].pending_kind, undefined)
   assert.equal(basketEditing(state, null, 'today', optimistic).length, 1)
 })
+
+test('search metadata survives queue acceptance and incomplete basket refreshes', () => {
+  const products = { bread: { name: 'Bread', image_url: 'bread.jpg', category: 'Bakery', price: 1.25, pack: '400g' } }
+  const addedState = { ...state, basket: { lines: [{ sku: 'bread', quantity: 2, cost: null, image_url: null, category: null, price: null }] } }
+  for (const snapshot of [state, addedState]) {
+    const bread = basketEditing(snapshot, queue(2, 'pending', 'bread'), 'next', {}, products).find((line) => line.sku === 'bread')
+    assert.equal(bread.image_url, 'bread.jpg')
+    assert.equal(bread.category, 'Bakery')
+    assert.equal(bread.price, 1.25)
+    assert.equal(bread.pending_quantity, 2)
+    assert.equal(bread.quantity, 0)
+    assert.equal(bread.cost == null, true)
+  }
+  const [milk] = basketEditing(state, queue(3), 'next', {}, { milk: { price: 9, cost: 99, image_url: 'other.jpg' } })
+  assert.equal(milk.cost, 3)
+  assert.equal(milk.image_url, 'milk.jpg')
+})
+
+test('optimistic additions carry their price and category immediately', () => {
+  const bread = basketEditing(state, null, 'next', { bread: { name: 'Bread', target: 'next', quantity: 1, price: 1.25, category: 'Bakery' } }).find((line) => line.sku === 'bread')
+  assert.equal(bread.price, 1.25)
+  assert.equal(bread.category, 'Bakery')
+})

@@ -28,7 +28,7 @@ const tabs = [
 ]
 
 // The confirmed total plus unsaved quantity changes, priced from the line or a search result.
-function estimatedTotal(confirmed, lines, prices) {
+function estimatedTotal(confirmed, lines) {
   if (confirmed == null || !Number.isFinite(Number(confirmed))) return { amount: null }
   let amount = Number(confirmed)
   let estimated = false
@@ -36,7 +36,7 @@ function estimatedTotal(confirmed, lines, prices) {
   for (const line of lines) {
     if (line.pending_quantity == null) continue
     estimated = true
-    const unit = line.quantity > 0 && line.cost != null ? line.cost / line.quantity : prices.get(String(line.sku))
+    const unit = line.quantity > 0 && line.cost != null ? line.cost / line.quantity : line.price
     if (unit == null || !Number.isFinite(unit)) partial = true
     else amount += (line.pending_quantity - line.quantity) * unit
   }
@@ -143,7 +143,7 @@ function Basket({ lines, basket, order, queue, locked, quantityLocked, changeQua
       <div className="product-information"><h3><button type="button" className="product-title-button" onClick={() => onProduct(line)}>{line.name || line.sku}{line.pack && <> <span className="basket-pack">{line.pack.replace(/(\d+)\s+per\s+pack\b/gi, '$1 pack')}</span></>}</button></h3>
         <Offers offers={line.offers} onOffer={onOffer} counts={counts} />
         {line.pending_kind && <p className="pending-item-label">{line.pending_kind === 'remove' ? 'Removing' : line.pending_kind === 'add' ? 'Adding' : `Quantity ${line.quantity} → ${line.pending_quantity}`}<span>Not saved yet</span></p>}
-        <div className="line-bottom"><div className="basket-price"><p className={`line-price ${line.cost == null ? 'price-pending' : line.original_cost > line.cost ? 'discounted-price' : ''}`}>{line.cost != null && line.original_cost > line.cost && <del className="original-price" aria-label={`Original price ${money(line.original_cost)}`}>{money(line.original_cost)}</del>}<strong>{line.cost == null ? canEdit ? line.pending_kind ? 'Price after saving' : 'Updating price' : 'Price unavailable' : money(line.cost)}</strong></p></div>
+        <div className="line-bottom"><div className="basket-price"><p className={`line-price ${line.cost == null && line.price == null ? 'price-pending' : line.original_cost > line.cost ? 'discounted-price' : ''}`}>{line.cost != null && line.original_cost > line.cost && <del className="original-price" aria-label={`Original price ${money(line.original_cost)}`}>{money(line.original_cost)}</del>}<strong>{line.cost != null ? money(line.cost) : line.price != null ? `Est. ${money(line.price * (line.pending_quantity ?? line.quantity))}` : 'Price unavailable'}</strong></p></div>
           <Quantity name={line.name || line.sku} quantity={line.pending_quantity ?? line.quantity} readOnly={!canEdit} disabled={quantityLocked} onChange={(next) => changeQuantity({ kind: 'quantity', sku: line.sku, name: line.name || line.sku, quantity: next }, line)} />
         </div>
         <details className="basket-reserved"><summary>{reserved?.rules?.some((rule) => rule.sku === line.sku && rule.quantity === 0) ? 'Excluded from Reserved' : 'Reserved options'}</summary><p>Applies to unprocessed Reserved deliveries. Orders whose rules have already run keep your manual edits.</p><button type="button" className="text-button" disabled={reservedLocked} onClick={() => onReservedRule(line, reserved?.rules?.some((rule) => rule.sku === line.sku && rule.quantity === 0) ? null : 0)}>{reserved?.rules?.some((rule) => rule.sku === line.sku && rule.quantity === 0) ? 'Let Ocado choose again' : 'Don’t add in Reserved deliveries'}</button>{!reserved?.enabled && <p>Automatic rules are off. Enable them in Reserved to apply exclusions.</p>}</details>
@@ -450,18 +450,13 @@ export default function App() {
   useEffect(() => { setCheckout(false); setOffer(null); setProduct(null) }, [shop.targetId])
   const locked = shop.locked || !online || !canEdit
   const quantityLocked = shop.quantityLocked || !online || !canEdit
-  // Unit prices seen in search, so an estimated total can include new items.
-  const prices = useRef(new Map())
-  const changeQuantity = (body, product) => {
-    if (product?.price != null) prices.current.set(String(body.sku), Number(product.price))
-    shop.setQuantity(body, product)
-  }
-  const lines = basketEditing(shop.state, shop.queue, shop.targetId, shop.optimistic)
+  const changeQuantity = (body, product) => shop.setQuantity(body, product)
+  const lines = basketEditing(shop.state, shop.queue, shop.targetId, shop.optimistic, shop.products)
   const effectiveLines = lines.map((line) => ({ ...line, quantity: line.pending_quantity ?? line.quantity })).filter((line) => line.quantity > 0)
   const basket = shop.state?.basket
   const counts = offerCounts(effectiveLines)
   const totalItems = lines.reduce((sum, line) => sum + line.quantity, 0)
-  const total = estimatedTotal(basket?.total, lines, prices.current)
+  const total = estimatedTotal(basket?.total, lines)
   const navigate = (next) => { setTab(next); document.getElementById('shop-content')?.focus({ preventScroll: true }) }
   const reservedLocked = shop.busy || shop.syncing || shop.stale || shop.accessExpired || !online
   const saveExclusion = async (line, quantity) => {

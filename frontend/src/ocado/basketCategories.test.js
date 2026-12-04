@@ -17,3 +17,16 @@ test('groups aisle paths into departments, splits fresh food, and puts unknown i
   assert.equal(lines[0].sku, 'u')
   assert.deepEqual(basketCategories([]), [])
 })
+
+test('seasoning jars and salt have cupboard fallbacks when Ocado omits their aisle', () => {
+  const groups = basketCategories([
+    { name: 'Schwartz Garlic Italian Seasoning Jar' },
+    { name: 'Schwartz Moroccan Seasoning Jar' },
+    { name: 'Schwartz Pilau Rice Seasoning Jar' },
+    { name: 'Saxa Table Salt' },
+    { name: 'Sea Salt Crisps' },
+    { name: 'Salted Butter', category: 'Fresh & Chilled Food > Dairy' },
+  ])
+  assert.equal(groups.find((group) => group.label === 'Food Cupboard').items.length, 4)
+  assert.equal(groups.find((group) => group.label === 'Other items').items[0].name, 'Sea Salt Crisps')
+})

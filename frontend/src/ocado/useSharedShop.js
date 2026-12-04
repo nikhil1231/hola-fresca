@@ -31,6 +31,7 @@ export function useSharedShop() {
   const [accessExpired, setAccessExpired] = useState(false)
   // Quantity edits show at once and are sent one at a time, latest per product.
   const [optimistic, setOptimistic] = useState({})
+  const [products, setProducts] = useState({})
   const quantityWrites = useRef({ waiting: new Map(), flushing: false })
   const refs = useRef({ epoch: 0, mounted: false, writing: false, refreshing: false, refreshAgain: false, auth: null, queue: null, state: null, target: null })
 
@@ -111,6 +112,7 @@ export function useSharedShop() {
     if (!wasReady && isReady(next)) setError(null)
     if (changedAccount || wasReady !== isReady(next)) ref.epoch += 1
     if (changedAccount) {
+      setProducts({})
       quantityWrites.current.waiting.clear()
       setOptimistic({})
       ref.target = rememberedDelivery(next)
@@ -280,7 +282,8 @@ export function useSharedShop() {
     const target = editableTarget()
     if (!target || (body.target_id && body.target_id !== target)) return
     const sku = String(body.sku)
-    const entry = { sku: body.sku, name: body.name, quantity: body.quantity, target, image_url: product.image_url, pack: product.pack, offers: product.offers }
+    setProducts((previous) => ({ ...previous, [sku]: { ...previous[sku], ...Object.fromEntries(Object.entries(product).filter(([, value]) => value != null)) } }))
+    const entry = { sku: body.sku, name: body.name, quantity: body.quantity, target, image_url: product.image_url, pack: product.pack, offers: product.offers, category: product.category, price: product.price }
     setOptimistic((previous) => ({ ...previous, [sku]: entry }))
     quantityWrites.current.waiting.set(sku, entry)
     void flushQuantities()
@@ -323,5 +326,5 @@ export function useSharedShop() {
   const locked = busy || syncing || quantityLocked
   const clearError = useCallback(() => setError(null), [])
   const selectAccount = (id) => mutate('/account', { ...scope(auth), selected_account_id: Number(id) }, 'auth')
-  return { selection: scope(auth), targetId, selectDelivery, otherDeliveryPending, selectAccount, auth, state, queue, error, busy, loading, syncing, stale, accessExpired, locked, quantityLocked, optimistic, setQuantity, setReservedRule, refresh: refreshShop, action, addOffer, cancel, undo, retry, check, authenticate, reportError, clearError }
+  return { selection: scope(auth), targetId, selectDelivery, otherDeliveryPending, selectAccount, auth, state, queue, error, busy, loading, syncing, stale, accessExpired, locked, quantityLocked, optimistic, products, setQuantity, setReservedRule, refresh: refreshShop, action, addOffer, cancel, undo, retry, check, authenticate, reportError, clearError }
 }

@@ -34,6 +34,7 @@ class Line:
     original_cost: float | None = None
     offers: tuple[Offer, ...] = ()
     category: str | None = None
+    price: float | None = None  # Unit estimate; cost remains the confirmed line total.
 
 
 @dataclass(frozen=True, slots=True)
