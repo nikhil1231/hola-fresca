@@ -286,8 +286,13 @@ def fetch_code(
     wait_s: float = 120.0,
     poll_s: float = 4.0,
     opener: Callable[[MailboxConfig], ImapMailbox] = ImapMailbox,
+    stop: Callable[[], bool] | None = None,
 ) -> str | None:
     """Poll the mailbox until a code for this account turns up, or time runs out.
+
+    ``stop`` is checked between polls (and through each pause); once it returns
+    true this gives up at once with ``None``. That is how a code somebody typed
+    cuts the wait short instead of queueing behind it.
 
     Returns ``None`` rather than raising when nothing arrives: a code that never
     comes is an ordinary outcome that hands back to the manual OTP endpoint.
@@ -298,6 +303,8 @@ def fetch_code(
     deadline = time.monotonic() + wait_s
     try:
         while True:
+            if stop is not None and stop():
+                return None
             mailbox.refresh()
             found = find_code(mailbox.messages_since(since), query, since=since)
             if found is not None:
@@ -306,7 +313,11 @@ def fetch_code(
                 return code
             if time.monotonic() + poll_s >= deadline:
                 return None
-            time.sleep(poll_s)
+            resume = time.monotonic() + poll_s
+            while (left := resume - time.monotonic()) > 0:
+                if stop is not None and stop():
+                    return None
+                time.sleep(min(left, 0.25))
     finally:
         mailbox.close()
 

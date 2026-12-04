@@ -158,9 +158,35 @@ def login(body: SharedLoginIn, session: Session = Depends(get_session),
         return _auth_out(auth, account, session, user)
 
 
+def _hand_in_otp(session: Session, body: "SharedOtpIn", adapter: OcadoAdapter):
+    """(account, auth) if a login reading the mailbox took the code, else None."""
+    try:
+        with shared.using_account(session):
+            _check_selection(session, body)
+            account = shared.require_account(session)
+            auth = adapter.hand_in_otp(body.code, account.key)
+    except shared.SharedError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Shared Ocado operation failed: {exc}") from exc
+    return None if auth is None else (account, auth)
+
+
 @router.post("/otp", dependencies=[Depends(require_person)])
 def otp(body: SharedOtpIn, session: Session = Depends(get_session),
         adapter: OcadoAdapter = Depends(get_shared_adapter), user: User = Depends(require_settings_owner)):
+    # The login that asked for this code may still hold the shop lock while it
+    # reads the OTP mailbox. Hand the code to it rather than answer "busy":
+    # by the time that wait ends the code may have expired.
+    handed = _hand_in_otp(session, body, adapter)
+    if handed is not None:
+        account, auth = handed
+        retailer_accounts.record_status(session, account, auth.status, after_login=True)
+        return _auth_out(auth, account, session, user)
     with _operation(session, blocking=False):
         _check_selection(session, body)
         account = shared.require_account(session)

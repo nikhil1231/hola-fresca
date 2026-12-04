@@ -1,6 +1,7 @@
 """Auth ladder escalation. The browser is faked - these never launch Playwright."""
 from __future__ import annotations
 
+import time
 import pytest
 
 from types import SimpleNamespace
@@ -317,7 +318,7 @@ def auto_ladder(*, submit=None):
 def patch_fetch(monkeypatch, result):
     calls = {}
 
-    def fetch_code(config, query, *, since, wait_s, poll_s):
+    def fetch_code(config, query, *, since, wait_s, poll_s, stop=None):
         calls["since"] = since
         calls["markers"] = query.markers
         if isinstance(result, Exception):
@@ -399,7 +400,7 @@ def test_the_stage_says_what_it_is_waiting_for_while_it_waits(monkeypatch):
     """
     seen = []
 
-    def fetch_code(config, query, *, since, wait_s, poll_s):
+    def fetch_code(config, query, *, since, wait_s, poll_s, stop=None):
         seen.append(auth.stage)
         return "481920"
 
@@ -736,3 +737,63 @@ def test_waf_refresh_still_runs_while_the_login_is_lapsed():
     auth.state = AuthState.NEEDS_PASSWORD
     assert auth.refresh_waf_token(FakeSession()) is True
     assert worker.jobs == 1
+
+
+def test_a_typed_code_cuts_the_mailbox_wait_short(monkeypatch):
+    """The login holds the shop lock while it reads the mailbox, so a code typed
+    then used to be refused as "busy" until the wait ran out - by which time it
+    had often expired. Now it is handed to the waiting login instead."""
+    import threading
+
+    reading = threading.Event()
+
+    def fetch_code(config, query, *, since, wait_s, poll_s, stop=None):
+        reading.set()
+        while not stop():
+            time.sleep(0.01)
+        return None
+
+    monkeypatch.setattr("app.ocado.auth.otp_mail.fetch_code", fetch_code)
+    auth = auto_ladder()
+    result = {}
+    login = threading.Thread(target=lambda: result.setdefault("auto", auth._auto_otp(since=100.0)))
+    login.start()
+    assert reading.wait(2)
+
+    assert auth.hand_in_code(" 123456 ", wait_s=2) == AuthState.READY
+    login.join(2)
+    assert auth.submitted == ["123456"]
+    assert result["auto"] is True
+
+
+def test_a_typed_code_is_refused_by_the_handoff_when_nothing_reads_the_mailbox():
+    auth = auto_ladder()
+
+    assert auth.hand_in_code("123456", wait_s=0.1) is None
+    assert auth.submitted == []
+
+
+def test_a_rejected_typed_code_reaches_the_person_who_typed_it(monkeypatch):
+    import threading
+
+    reading = threading.Event()
+
+    def fetch_code(config, query, *, since, wait_s, poll_s, stop=None):
+        reading.set()
+        while not stop():
+            time.sleep(0.01)
+        return None
+
+    def reject():
+        raise RuntimeError("Ocado rejected the code: wrong")
+
+    monkeypatch.setattr("app.ocado.auth.otp_mail.fetch_code", fetch_code)
+    auth = auto_ladder(submit=reject)
+    login = threading.Thread(target=lambda: auth._auto_otp(since=100.0))
+    login.start()
+    assert reading.wait(2)
+
+    with pytest.raises(RuntimeError, match="rejected"):
+        auth.hand_in_code("000000", wait_s=2)
+    login.join(2)
+    assert auth.hand_in_code("000000", wait_s=0.1) is None

@@ -270,3 +270,24 @@ def _parsed(raw: bytes):
     import email
 
     return email.message_from_bytes(raw)
+
+
+def test_fetch_code_stops_waiting_as_soon_as_it_is_told_to():
+    """A typed code must not queue behind the full mailbox wait."""
+    import time as _time
+
+    class Empty:
+        def refresh(self): pass
+        def messages_since(self, since): return []
+        def mark_seen(self, uid): pass
+        def close(self): pass
+
+    told = {"at": _time.monotonic() + 0.3}
+    started = _time.monotonic()
+    code = otp_mail.fetch_code(
+        None, OtpQuery(markers=()), since=0.0, wait_s=30, poll_s=5,
+        opener=lambda config: Empty(), stop=lambda: _time.monotonic() >= told["at"],
+    )
+
+    assert code is None
+    assert _time.monotonic() - started < 2

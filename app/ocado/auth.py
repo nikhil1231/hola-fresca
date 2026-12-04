@@ -328,6 +328,17 @@ class _BrowserWorker:
         self._page = None
 
 
+
+@dataclass
+class _TypedCode:
+    """A code typed by hand while the login it belongs to reads the mailbox."""
+
+    code: str
+    done: threading.Event = field(default_factory=threading.Event)
+    state: AuthState | None = None
+    error: BaseException | None = None
+
+
 @dataclass
 class AuthLadder:
     """Refresh the Ocado cookie jar, escalating from free checks to full login."""
@@ -374,6 +385,12 @@ class AuthLadder:
     #: Monotonic stamp of the last unattended login, for UNATTENDED_LOGIN_MIN_INTERVAL_S.
     _last_unattended_at: float | None = field(default=None, repr=False)
     _unattended_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    #: True while _auto_otp is reading the mailbox. The login holding the shop
+    #: lock is what is waiting, so a typed code is handed to it here instead of
+    #: being refused as "busy".
+    _accepting_typed_code: bool = field(default=False, repr=False)
+    _typed_code: "_TypedCode | None" = field(default=None, repr=False)
+    _typed_code_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
         if self.headless is None:
@@ -704,6 +721,11 @@ class AuthLadder:
             )
             return False
         self.stage = AuthStage.WAITING_FOR_CODE
+        with self._typed_code_lock:
+            self._typed_code = None
+            self._accepting_typed_code = True
+        code: str | None = None
+        mailbox_failed = False
         try:
             code = otp_mail.fetch_code(
                 self.otp_mailbox,
@@ -711,10 +733,28 @@ class AuthLadder:
                 since=since,
                 wait_s=config.OCADO_OTP_WAIT_S,
                 poll_s=config.OCADO_OTP_POLL_S,
+                stop=lambda: self._typed_code is not None,
             )
         except Exception as exc:  # noqa: BLE001 - a broken mailbox must not fail the login
             log.warning("ocado auth: could not read the OTP mailbox", exc_info=True)
             self._record("otp", "error", trigger=trigger, detail=f"mailbox: {exc}")
+            mailbox_failed = True
+        finally:
+            with self._typed_code_lock:
+                self._accepting_typed_code = False
+                typed, self._typed_code = self._typed_code, None
+        if typed is not None:
+            # Somebody typed the code while the mailbox was being read: theirs
+            # wins, and the answer goes back to the request that handed it in.
+            log.info("ocado auth: a typed code arrived while reading the mailbox, submitting it")
+            try:
+                typed.state = self.submit_otp(typed.code, trigger="request")
+            except BaseException as exc:  # noqa: BLE001 - handed to the waiting request
+                typed.error = exc
+            finally:
+                typed.done.set()
+            return self.state == AuthState.READY
+        if mailbox_failed:
             return False
         if code is None:
             log.info(
@@ -731,6 +771,30 @@ class AuthLadder:
             log.warning("ocado auth: the emailed code was not accepted", exc_info=True)
             return False
         return self.state == AuthState.READY
+
+    def hand_in_code(self, code: str, *, wait_s: float = 80.0) -> AuthState | None:
+        """Give a typed code to a login that is still reading the mailbox.
+
+        Returns ``None`` when no login is waiting that way, so the caller takes
+        the ordinary route. Otherwise blocks until the waiting login has
+        submitted the code and returns the resulting state (or re-raises what
+        submitting it raised). If that outlasts ``wait_s`` the current state is
+        returned and the stage shows the code still being entered.
+        """
+        code = code.strip()
+        if not code:
+            raise ValueError("OTP code is required")
+        with self._typed_code_lock:
+            if not self._accepting_typed_code or self._typed_code is not None:
+                return None
+            typed = _TypedCode(code)
+            self._typed_code = typed
+        log.info("ocado auth: handing a typed code to the login reading the mailbox")
+        if not typed.done.wait(wait_s):
+            return self.state
+        if typed.error is not None:
+            raise typed.error
+        return typed.state
 
     def submit_otp(self, code: str, *, trigger: str = "request") -> AuthState:
         code = code.strip()

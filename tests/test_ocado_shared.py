@@ -144,6 +144,9 @@ class FakeAdapter:
     def submit_otp(self, code, key):
         return self.ensure_authenticated(key)
 
+    def hand_in_otp(self, code, key):
+        return None
+
     def logout(self, key):
         self.keys.append(key)
         self.state = "logged_out"
@@ -1244,3 +1247,26 @@ def test_partial_live_details_do_not_erase_cached_metadata(factory):
         assert result.lines[0].image_url == "salt.jpg"
         assert result.lines[0].category == "Food Cupboard"
         assert result.lines[0].price == 1.3 and result.lines[0].cost is None
+
+
+def test_a_code_typed_while_the_login_reads_the_mailbox_is_not_refused_as_busy(shared_api, monkeypatch):
+    """The login holds the shop lock while it reads the OTP mailbox. A code
+    typed meanwhile goes to that login rather than coming back as busy."""
+    api, _, adapter, _, _ = shared_api
+    assert _login(api).status_code == 200
+    scope = {k: api.get("/api/ocado-shared/status").json()[k] for k in ("account_id", "account_version")}
+    handed = []
+    monkeypatch.setattr(adapter, "hand_in_otp", lambda code, key: handed.append(code) or AuthStatus(key, "ready", "idle"))
+    with shared.account_lock():
+        response = _post(api, "/api/ocado-shared/otp", json={"code": "123456", **scope})
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "ready"
+    assert handed == ["123456"]
+
+
+def test_a_typed_code_with_no_login_reading_the_mailbox_still_reports_busy(shared_api):
+    api, _, _, _, _ = shared_api
+    assert _login(api).status_code == 200
+    scope = {k: api.get("/api/ocado-shared/status").json()[k] for k in ("account_id", "account_version")}
+    with shared.account_lock():
+        assert _post(api, "/api/ocado-shared/otp", json={"code": "123456", **scope}).status_code == 409

@@ -218,6 +218,19 @@ class OcadoAdapter(CartAdapter):
             account_id=runtime.account.id, status=str(state), stage=str(runtime.auth.stage)
         )
 
+    def hand_in_otp(self, code: str, account_id: str) -> AuthStatus | None:
+        """Give a typed code to a login still reading the mailbox, if one is.
+
+        ``None`` means no login is waiting that way; use :meth:`submit_otp`.
+        """
+        runtime = self._runtime(account_id)
+        state = runtime.auth.hand_in_code(code)
+        if state is None:
+            return None
+        return AuthStatus(
+            account_id=runtime.account.id, status=str(state), stage=str(runtime.auth.stage)
+        )
+
     def submit_otp(self, code: str, account_id: str) -> AuthStatus:
         runtime = self._runtime(account_id)
         state = runtime.auth.submit_otp(code)
