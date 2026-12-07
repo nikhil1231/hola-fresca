@@ -8,7 +8,7 @@ import { useToasts } from './toastContext.js'
 const deliveryDate = (value) => value ? new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(value)) : 'Date unavailable'
 const statuses = {
   no_rules: 'No adjustments yet', disabled: 'Adjustments off', waiting: 'Ready for automatic check',
-  queued: 'Waiting for unsaved changes', basket: 'Waiting for separate basket to be empty',
+  queued: 'Waiting for unsaved changes',
   closed: 'Editing closed', completed: 'Adjusted', running: 'Applying adjustments', warning: 'Needs attention',
 }
 
@@ -83,7 +83,7 @@ export function ReservedRules({ selection, reportError, lines, order, locked, re
     {view === 'basket' && <><p className="reserved-view-copy">{order ? deliveryDate(order.delivery_start) : 'Your current basket'} · Set packs per delivery, or exclude an item.</p><div className="product-list">{lines.map((line) => <article className="basket-line" key={line.sku}><ProductImage src={line.image_url} /><div className="product-information"><h3>{line.name || line.sku}</h3><p className="pack">{line.pack}</p>{controls(line)}</div></article>)}</div>{!lines.length && <p className="section-copy">Your basket is empty. Use Search to find a product.</p>}</>}
     <div hidden={view !== 'search'} className="reserved-search-view"><p className="reserved-view-copy">Set packs per delivery. Zero excludes an item.</p>{renderSearch(controls)}</div>
     {dirty && <div className="reserved-save-bar"><button type="button" className="text-button" disabled={disabled} onClick={() => { setDirty(false); setReload((old) => old + 1) }}>Discard</button><button type="button" className="button button-primary" disabled={disabled || (settings.enabled && !settings.rules.length)} onClick={save}>{busy ? 'Saving…' : 'Save changes'}</button></div>}
-    <details className="reserved-help"><summary>How adjustments work</summary><p>Rules apply once to each upcoming Reserved delivery. Your later edits are left alone. Delete a rule to let Ocado choose again.</p><p>Adjustments wait for unsaved changes and any separate Ocado basket. If they take the order below £40, the delivery is flagged for review.</p></details>
+    <details className="reserved-help"><summary>How adjustments work</summary><p>Rules apply once to each upcoming Reserved delivery. Your later edits are left alone. Delete a rule to let Ocado choose again.</p><p>Adjustments wait for unsaved changes. A separate Ocado basket is left as it is. If they take the order below £40, the delivery is flagged for review.</p></details>
     {settings.runs.length > 0 && <details className="reserved-help"><summary>Adjustment history</summary><ul className="reserved-history">{settings.runs.map((run) => <li key={run.order_id}><div><strong>Order {run.order_id} · {statuses[run.status]}</strong>{run.warning && <p role="alert">{run.warning}</p>}</div></li>)}</ul></details>}
   </section>
 }

@@ -98,7 +98,7 @@ def test_discovery_lists_reserved_deliveries_with_automation_off_and_no_runs(ena
     assert not fake.calls  # no cart read, edit, payment, or mutation just to discover
 
 
-@pytest.mark.parametrize('reason', ['disabled', 'queued', 'basket', 'closed', 'waiting', 'completed'])
+@pytest.mark.parametrize('reason', ['disabled', 'queued', 'closed', 'waiting', 'completed'])
 def test_overview_explains_why_detected_deliveries_are_not_processed(enabled, reason):
     factory, fake = enabled
     if reason == 'completed':
@@ -110,8 +110,6 @@ def test_overview_explains_why_detected_deliveries_are_not_processed(enabled, re
         if reason == 'queued':
             db.add(OcadoSharedQueue(account_id=settings.account_id, user_id=settings.user_id,
                                     target_id='reserved', status='pending'))
-        if reason == 'basket':
-            fake.quantities = {'bread': 1}
         if reason == 'closed':
             fake.coming[1]['dates']['confirmOrderChangesBy'] = '2029-12-31T23:00:00Z'
         db.commit()
@@ -141,16 +139,53 @@ def test_absolute_targets_include_additions_reductions_and_removal(enabled, quan
     assert fake.get_order('reserved')['items'] == ([{'product': 'milk', 'quantity': quantity}] if quantity else [])
 
 
-def test_manual_basket_and_pending_human_edits_defer_without_claiming(enabled):
+def test_pending_human_edits_defer_without_claiming(enabled):
     factory, fake = enabled
-    fake.quantities = {'bread': 3}
-    assert not run(factory, fake)
-    assert fake.quantities == {'bread': 3} and not records(factory)
-    fake.quantities = {}
     with factory() as db:
         account = shared.require_account(db)
         db.add(OcadoSharedQueue(account_id=account.id, user_id=account.user_id, target_id='reserved', status='pending'))
         db.commit()
+    assert not run(factory, fake)
+    assert not records(factory) and 'start_edit' not in fake.calls
+
+
+def test_separate_basket_no_longer_blocks_rules_and_is_put_back(enabled):
+    """A stray item in the separate Ocado basket used to stall every Reserved run."""
+    factory, fake = enabled
+    fake.quantities = {'bread': 3}
+    assert run(factory, fake)
+    assert records(factory) == [('reserved', 'completed', None)]
+    assert fake.get_order('reserved')['items'] == [{'product': 'milk', 'quantity': 1}]
+    assert fake.quantities == {'bread': 3}  # checkout dropped it; it was restored
+
+
+def test_separate_basket_folded_into_the_order_is_never_confirmed(enabled):
+    factory, fake = enabled
+    fake.quantities = {'bread': 3}
+    start = fake.start_order_edit
+
+    def merging_edit(order_id, region):
+        start(order_id, region)
+        fake.quantities['bread'] = 3  # Ocado added the separate basket to the edit
+
+    fake.start_order_edit = merging_edit
+    assert run(factory, fake)
+    [(order_id, status, warning)] = records(factory)
+    assert status == 'warning' and 'separate basket' in warning
+    assert 'checkout' not in fake.calls
+    assert fake.get_order('reserved')['items'][0]['quantity'] == 2
+
+
+def test_open_edit_of_another_delivery_defers(enabled):
+    factory, fake = enabled
+    view = fake.cart_view
+
+    def editing_manual():
+        result = view()
+        result['activeCheckoutGroup']['orderId'] = 'manual'
+        return result
+
+    fake.cart_view = editing_manual
     assert not run(factory, fake)
     assert not records(factory) and 'start_edit' not in fake.calls
 
@@ -359,8 +394,8 @@ def test_account_lock_prevents_two_reserved_executors(enabled):
     assert not records(factory) and not fake.calls
 
 
-@pytest.mark.parametrize('cart_order_id,should_finish', [('reserved', True), ('manual-cart', False)])
-def test_interrupted_run_discards_only_its_own_edit_session(enabled, cart_order_id, should_finish):
+@pytest.mark.parametrize('cart_order_id,cancels', [('reserved', 1), ('manual-cart', 0)])
+def test_interrupted_run_discards_only_its_own_edit_session(enabled, cart_order_id, cancels):
     factory, fake = enabled
     with factory() as db:
         settings = db.scalar(select(OcadoReservedRules))
@@ -377,12 +412,8 @@ def test_interrupted_run_discards_only_its_own_edit_session(enabled, cart_order_
         return cart
 
     fake.cart_view = cart_view
-    assert run(factory, fake) is should_finish
-    if should_finish:
-        assert fake.calls.count('cancel_edit') == 1
-        assert fake.get_order('reserved')['items'] == [{'product': 'milk', 'quantity': 1}]
-        assert records(factory)[0][1] == 'completed'
-    else:
-        assert 'cancel_edit' not in fake.calls and 'start_edit' not in fake.calls
-        assert fake.quantities == {'bread': 7}
-        assert records(factory)[0][1] == 'running'
+    assert run(factory, fake)
+    # A plain cart that merely carries an id is left alone, not cancelled.
+    assert fake.calls.count('cancel_edit') == cancels
+    assert fake.get_order('reserved')['items'] == [{'product': 'milk', 'quantity': 1}]
+    assert records(factory)[0][1] == 'completed'

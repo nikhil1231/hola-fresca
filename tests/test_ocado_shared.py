@@ -927,6 +927,7 @@ def test_delivery_selection_reads_the_requested_basket_without_persisting_it(sha
     assert selected["target_id"] == "later"
     assert selected["order"]["order_id"] == "later"
     assert selected["earlier_delivery"]["order_id"] == "first"
+    assert [item["order_id"] for item in selected["deliveries"]] == ["first", "later"]
     assert selected["confirmed_quantities"] == {"bread": 4}
     fresh = api.get("/api/ocado-shared/state").json()
     assert fresh["order"]["order_id"] == "first"

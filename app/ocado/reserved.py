@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from dataclasses import asdict
 from datetime import datetime, timezone
 
@@ -16,6 +17,8 @@ from sqlalchemy import select
 from app.db.models import OcadoReservedRules, OcadoReservedRun, OcadoSharedQueue
 from app.ocado import amend, orders, shared
 from app.ocado.sync import cart_quantities
+
+log = logging.getLogger(__name__)
 
 
 def snapshot(db, account_id: int) -> dict:
@@ -69,12 +72,21 @@ def overview(db, account_id: int, client, *, now=None) -> dict:
             status = "waiting"
         deliveries.append({**asdict(summary), "rule_status": status,
                            "warning": run["warning"] if run else None})
-    # Explain why the worker is waiting instead of silently hiding deliveries.
-    if any(delivery["rule_status"] == "waiting" for delivery in deliveries) and cart_quantities(client.cart_view()):
-        for delivery in deliveries:
-            if delivery["rule_status"] == "waiting":
-                delivery["rule_status"] = "basket"
     return {**result, "deliveries": deliveries}
+
+
+def _restore_separate_basket(client, separate: dict[str, int]) -> None:
+    """Put back any separate-basket lines that confirming the order edit dropped."""
+    if not separate:
+        return
+    try:
+        present = cart_quantities(client.cart_view())
+        missing = {sku: quantity for sku, quantity in separate.items() if present.get(sku, 0) < quantity}
+        if missing:
+            log.info("ocado reserved: restoring %d separate-basket line(s) after the order edit", len(missing))
+            client.set_quantities(missing)
+    except Exception:  # noqa: BLE001 - the order change itself succeeded
+        log.warning("ocado reserved: couldn't check the separate basket after the order edit", exc_info=True)
 
 
 def step(factory, *, client_factory=None, now=None) -> bool:
@@ -92,7 +104,9 @@ def step(factory, *, client_factory=None, now=None) -> bool:
                          OcadoSharedQueue.status.in_({"pending", "running", "failed"}))):
                 return False
             client = (client_factory or shared.make_client)(account.key)
-            for order in shared.upcoming_orders(client, now=now):
+            coming = shared.upcoming_orders(client, now=now)
+            coming_ids = {str(order.get("orderId") or "") for order in coming}
+            for order in coming:
                 order_id = str(order.get("orderId") or "")
                 cutoff = shared._date((order.get("dates") or {}).get("confirmOrderChangesBy"))
                 if (not order_id or not is_reserved(order) or order.get("editStatus") != "EDITABLE"
@@ -105,16 +119,21 @@ def step(factory, *, client_factory=None, now=None) -> bool:
                 rules = json.loads(row.rules_json if row else settings.rules_json)
                 if not rules:
                     continue
-                # Never disturb a manually built basket or an open edit session.
-                # Ocado assigns order ids even to new carts; an id alone is no proof.
+                # Never disturb an open edit session. Ocado assigns order ids even
+                # to new carts; an id alone is no proof, an upcoming order's id is.
                 cart = client.cart_view()
+                open_edit = str((cart.get("activeCheckoutGroup") or {}).get("orderId") or "")
+                if open_edit and open_edit != order_id and open_edit in coming_ids:
+                    return False
                 if row is not None and str((cart.get("activeCheckoutGroup") or {}).get("orderId") or "") == order_id:
                     # Only discard an edit positively tied to this interrupted
                     # run. A crash after checkout may have no edit to cancel.
                     client.cancel_order_edit(order_id, order["regionId"])
                     cart = client.cart_view()
-                if cart_quantities(cart):
-                    return False
+                # A separate basket no longer blocks the rules: Ocado sets it aside
+                # while the order is edited. change_order refuses if it gets
+                # folded into the order, and it is put back if checkout drops it.
+                separate = cart_quantities(cart)
                 if row is None:
                     row = OcadoReservedRun(account_id=account.id, user_id=settings.user_id,
                                            order_id=order_id, rules_json=json.dumps(rules), status="running",
@@ -129,7 +148,9 @@ def step(factory, *, client_factory=None, now=None) -> bool:
                     quantities = {rule["sku"]: rule["quantity"] for rule in rules
                                   if actual.get(rule["sku"], 0) != rule["quantity"]}
                     if quantities:
-                        amend.change_order(client, order_id, quantities=quantities, minimum_total=40)
+                        amend.change_order(client, order_id, quantities=quantities, minimum_total=40,
+                                           foreign_skus=set(separate) - set(actual))
+                        _restore_separate_basket(client, separate)
                 except Exception as exc:
                     row.status = "warning"
                     row.warning = f"Reserved order {order_id}: {exc}. Review this delivery; the rules will not run again automatically."

@@ -87,8 +87,15 @@ def move_slot(client: OcadoClient, order_id: str, slot_id: str) -> Moved:
 
 def change_order(client: OcadoClient, order_id: str, *,
                  quantities: dict[str, int] | None = None, slot_id: str | None = None,
-                 minimum_total: float | None = None) -> dict[str, Any]:
-    """Edit basket lines and/or a slot, then re-check out the same order."""
+                 minimum_total: float | None = None,
+                 foreign_skus: frozenset[str] | set[str] = frozenset()) -> dict[str, Any]:
+    """Edit basket lines and/or a slot, then re-check out the same order.
+
+    ``foreign_skus`` are products in the account's separate basket that the order
+    doesn't hold. Ocado sets that basket aside during an edit; if any of them shows
+    up in the edit session instead, it was folded into the order and the edit is
+    discarded rather than confirmed with someone else's shopping in it.
+    """
     if not quantities and not slot_id:
         raise OrderChangeError("Supply basket quantities or a delivery slot")
     if quantities and any(isinstance(q, bool) or not isinstance(q, int) or q < 0 for q in quantities.values()):
@@ -105,6 +112,13 @@ def change_order(client: OcadoClient, order_id: str, *,
 
     client.start_order_edit(order_id, region)
     try:
+        if foreign_skus:
+            from app.ocado.sync import cart_quantities
+
+            merged = sorted(set(foreign_skus) & set(cart_quantities(client.cart_view())))
+            if merged:
+                raise OrderChangeError("Ocado moved items from the separate basket into this order; "
+                                       "changes were not confirmed. Empty the separate basket on ocado.com")
         if quantities:
             client.set_quantities(quantities)
         if slot_id and slot_id != order.get("slotId"):

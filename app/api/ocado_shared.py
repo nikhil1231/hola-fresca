@@ -282,6 +282,8 @@ def state(session: Session = Depends(get_session), factory: sessionmaker[Session
         return {**scope, "target_id": selected, "order": asdict(orders.summarise(order)) if order else None,
                 "reserved": snapshot(session, account.id),
                 "earlier_delivery": asdict(orders.summarise(earlier)) if earlier else None,
+                # The delivery picker opens on this list at once instead of waiting on Ocado.
+                "deliveries": [asdict(orders.summarise(item)) for item in upcoming],
                 "basket": asdict(basket), "confirmed_lines": [asdict(line) for line in confirmed.lines], "confirmed_quantities": {line.sku: line.quantity for line in confirmed.lines},
                 "queue": {**queue, **scope}, "change_products": change_products}
 

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { IconAlertTriangle, IconArrowBackUp, IconArrowRight, IconBasket, IconCalendarWeek, IconCheck, IconClock, IconLeaf, IconLock, IconPlus, IconSearch, IconShoppingBag, IconTruckDelivery, IconUserCircle, IconX } from '@tabler/icons-react'
 import { request } from './api.js'
 import { ReservedRules } from './ReservedRules.jsx'
@@ -10,6 +10,7 @@ import { basketCategories } from './basketCategories.js'
 import { basketEditing } from './basketEditing.js'
 import { ToastMessage } from './Toasts.jsx'
 import { useToasts } from './toastContext.js'
+import { ErrorBoundary } from './ErrorBoundary.jsx'
 
 const money = (amount) => amount == null || amount === '' || !Number.isFinite(Number(amount)) ? 'Price unavailable' : new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' }).format(Number(amount))
 const formatDate = (value, options) => {
@@ -47,43 +48,48 @@ function Empty({ icon: Icon = IconShoppingBag, title, children }) {
   return <div className="empty-state"><span className="empty-icon"><Icon size={30} stroke={1.5} /></span><h3>{title}</h3><p>{children}</p></div>
 }
 
-function DeliveryCard({ order, queue, ready, loading, onSlots, onPick, total, canEdit, targetId, earlier }) {
-  const moved = queue?.target_id && queue.target_id === targetId ? queue.actions?.findLast((action) => action.kind === 'slot') : null
-  return <section className={`delivery-card ${order && !canEdit ? 'delivery-closed' : ''}`} aria-label="Current delivery">
-    <button type="button" className="delivery-picker-trigger" aria-label="Choose delivery" aria-haspopup="dialog" disabled={!ready || loading} onClick={onPick} /><IconTruckDelivery size={22} stroke={1.6} aria-hidden="true" />
-    <div className="delivery-information">
-      <div className="delivery-overline"><span className="delivery-label">{earlier ? 'Selected delivery' : 'Next delivery'}{order?.recurring && ' · Reserved'}</span>{order && <span className={`edit-state ${canEdit ? 'is-editable' : ''}`}>{canEdit ? <IconCheck size={13} /> : <IconLock size={13} />}{canEdit ? 'Editable' : 'Editing closed'}</span>}{earlier && <span className="earlier-badge" title={`Another delivery arrives on ${day(earlier.delivery_start)}.`}><IconAlertTriangle size={13} />Earlier delivery</span>}</div>
-      <div className="delivery-when"><h1>{order ? formatDate(order.delivery_start, { weekday: 'short', day: 'numeric', month: 'short' }) : loading ? 'Checking delivery…' : ready ? 'No delivery booked' : 'Waiting for Ocado'}</h1>{order && <span>{slotTime(order.delivery_start, order.delivery_end)}</span>}</div>
-      {moved && <span className="queued-slot">New time: {day(moved.start)}, {slotTime(moved.start, moved.end)}</span>}
-    </div>
-    <div className="delivery-end">{order && <strong className="delivery-cost" aria-label={`Order total ${money(order.total ?? total)}`}>{money(order.total ?? total)}</strong>}{ready && canEdit && <button type="button" className="icon-button delivery-link" aria-label={order ? 'Change delivery time' : 'Choose delivery time'} onClick={onSlots}><IconCalendarWeek size={21} /></button>}</div>
-  </section>
+// The booked delivery as a small date pill in the header. It opens the picker.
+function DeliveryPill({ order, ready, loading, canEdit, earlier, picked, onPick }) {
+  const shown = order || picked
+  const date = shown ? formatDate(shown.delivery_start, { weekday: 'short', day: 'numeric', month: 'short' }) : null
+  const label = shown ? `Delivery ${day(shown.delivery_start)}, ${slotTime(shown.delivery_start, shown.delivery_end)}${order && !canEdit ? ', editing closed' : ''}${earlier ? `. Another delivery arrives earlier, on ${day(earlier.delivery_start)}` : ''}. Choose delivery` : 'Choose delivery'
+  return <button type="button" className={`delivery-pill ${order && !canEdit ? 'is-closed' : ''}`} aria-label={label} aria-haspopup="dialog" disabled={!ready} onClick={onPick}>
+    <IconCalendarWeek size={18} stroke={1.8} aria-hidden="true" />
+    {date ? <span className="delivery-pill-date">{date}</span> : loading || !ready ? <span className="delivery-pill-skeleton" aria-hidden="true" /> : <span className="delivery-pill-date">No slot</span>}
+    {order && !canEdit && <IconLock size={13} aria-hidden="true" />}
+    {earlier && <span className="delivery-pill-alert" title={`Another delivery arrives on ${day(earlier.delivery_start)}.`} aria-hidden="true" />}
+  </button>
 }
 
-function DeliveryPicker({ selection, targetId, queue, busy, onSelect, onClose }) {
-  const [items, setItems] = useState(null)
+function DeliveryPicker({ selection, targetId, queue, busy, initial, onSelect, onClose }) {
+  // The basket already carries the upcoming deliveries, so the list is there the
+  // moment the picker opens. Only an older response without them is fetched.
+  const [fetched, setFetched] = useState(null)
   const [error, setError] = useState(null)
-  const [choosing, setChoosing] = useState(null)
+  const items = initial ?? fetched
   useEffect(() => {
+    if (initial) return undefined
     const controller = new AbortController()
     request('/deliveries', { signal: controller.signal }).then((data) => {
       if (data.account_id !== selection.account_id || data.account_version !== selection.account_version) throw new Error('The Ocado account changed. Reopen the delivery picker.')
-      if (!controller.signal.aborted) setItems(data.items)
-    }).catch((failure) => { if (!controller.signal.aborted) setError(failure.message) })
+      if (!controller.signal.aborted) setFetched(data.items)
+    }).catch((failure) => { if (!controller.signal.aborted && failure.name !== 'AbortError') setError(failure.message) })
     return () => controller.abort()
-  }, [selection.account_id, selection.account_version])
+  }, [initial, selection.account_id, selection.account_version])
   const pending = ['pending', 'running', 'failed'].includes(queue?.status)
   return <Confirm title="Choose delivery" closeLabel="Done" onClose={onClose}>
-    {!items && !error && <ToastMessage message="Finding your deliveries…" toastKey="deliveries-loading" duration={0} />}
     {error && <ToastMessage message={error} type="error" />}
-    <div className="delivery-options">{items?.map((order, index) => <button type="button" className={`delivery-option ${targetId === order.order_id ? 'selected' : ''}`} key={order.order_id} aria-pressed={targetId === order.order_id} disabled={busy || Boolean(choosing) || (pending && queue.target_id !== order.order_id)} onClick={async () => {
-      setChoosing(order.order_id)
-      if (await onSelect(order.order_id)) onClose()
-      setChoosing(null)
-    }}>
-      <span><span className="delivery-option-label">{index === 0 ? 'Next delivery' : 'Later delivery'}</span><strong>{day(order.delivery_start)}</strong><span className="delivery-option-time">{slotTime(order.delivery_start, order.delivery_end)}</span><span className="edit-state">{canEditOrder(order) ? <IconCheck size={14} /> : <IconLock size={14} />}{canEditOrder(order) ? 'Editable' : 'Editing closed'}</span></span>
-      <span className="delivery-option-end"><span>{money(order.total)}</span>{targetId === order.order_id ? <IconCheck size={22} aria-label="Selected" /> : <IconArrowRight size={20} aria-hidden="true" />}</span>
-    </button>)}</div>
+    <div className="delivery-options" aria-busy={!items && !error}>
+      {!items && !error && [0, 1].map((index) => <div className="delivery-option delivery-option-skeleton" key={index} aria-hidden="true"><span><span className="skeleton-line short" /><span className="skeleton-line" /><span className="skeleton-line medium" /></span></div>)}
+      {items?.map((order, index) => <button type="button" className={`delivery-option ${targetId === order.order_id ? 'selected' : ''}`} key={order.order_id} aria-pressed={targetId === order.order_id} disabled={busy || (pending && queue.target_id !== order.order_id)} onClick={() => {
+        // Close at once; the basket shows its own loading state while it switches.
+        onClose()
+        if (targetId !== order.order_id) void onSelect(order)
+      }}>
+        <span><span className="delivery-option-label">{index === 0 ? 'Next delivery' : 'Later delivery'}</span><strong>{day(order.delivery_start)}</strong><span className="delivery-option-time">{slotTime(order.delivery_start, order.delivery_end)}</span><span className="edit-state">{canEditOrder(order) ? <IconCheck size={14} /> : <IconLock size={14} />}{canEditOrder(order) ? 'Editable' : 'Editing closed'}</span></span>
+        <span className="delivery-option-end"><span>{money(order.total)}</span>{targetId === order.order_id ? <IconCheck size={22} aria-label="Selected" /> : <IconArrowRight size={20} aria-hidden="true" />}</span>
+      </button>)}
+    </div>
     {items?.length === 0 && <p>No upcoming deliveries.</p>}
     <p className="delivery-picker-note">Your choice is remembered for this browser session only.</p>
     {pending && <p className="delivery-picker-note">Save or cancel your changes before switching deliveries.</p>}
@@ -273,46 +279,65 @@ function OfferPicker({ offer, lines, locked, canEdit, selection, targetId, addOf
 const SEARCH_DEBOUNCE_MS = 700
 const SEARCH_MIN_LENGTH = 2
 
-function Search({ lines, locked, changeQuantity, reportError, onOffer, onProduct, offerCounts: counts, canEdit, title = 'Search groceries', renderControl }) {
+// Phones: the keyboard covers most of the results. Dismiss it when the person
+// presses Search or starts scrolling through what came back.
+const dismissKeyboard = (input) => { if (input && document.activeElement === input) input.blur() }
+
+function Search({ lines, locked, changeQuantity, reportError, onOffer, onProduct, offerCounts: counts, canEdit, title = 'Search groceries', renderControl, autoFocus = false }) {
   const [query, setQuery] = useState('')
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
+  const [submitted, setSubmitted] = useState(0)
+  const input = useRef(null)
+  const handled = useRef(0)
+  const shown = useRef(null)
+  useLayoutEffect(() => { if (autoFocus) input.current?.focus({ preventScroll: true }) }, [autoFocus])
   useEffect(() => {
     const controller = new AbortController()
     const value = query.trim()
-    setResult(null)
     setError(null)
     // Each search is a live call to Ocado, whose bot check starts refusing every
     // call after a burst of them. So wait for typing to pause and for two letters.
-    setLoading(value.length >= SEARCH_MIN_LENGTH)
-    if (value.length < SEARCH_MIN_LENGTH) return () => controller.abort()
+    // The previous results stay on screen (dimmed) until the new ones arrive.
+    if (value.length < SEARCH_MIN_LENGTH) { shown.current = null; setResult(null); setLoading(false); return () => controller.abort() }
+    const now = submitted !== handled.current
+    handled.current = submitted
+    if (now && shown.current === value) { setLoading(false); return () => controller.abort() }
+    setLoading(true)
     const timer = window.setTimeout(async () => {
       try {
         const next = await request(`/search?q=${encodeURIComponent(value)}`, { signal: controller.signal })
-        if (!controller.signal.aborted) setResult(next)
+        if (!controller.signal.aborted) { shown.current = next.query; setResult(next) }
       } catch (failure) {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && failure.name !== 'AbortError') {
           setError(failure.message)
           if (failure.status === 401 || failure.status === 403) reportError(failure)
         }
       } finally {
         if (!controller.signal.aborted) setLoading(false)
       }
-    }, SEARCH_DEBOUNCE_MS)
+    }, now ? 0 : SEARCH_DEBOUNCE_MS)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [query, reportError])
+  }, [query, submitted, reportError])
   const quantities = new Map(lines.map((line) => [String(line.sku), line.quantity]))
-  return <>
-    <div className="section-heading"><h2>{title}</h2></div>
+  const short = query.trim().length < SEARCH_MIN_LENGTH
+  return <div className="search-view">
+    {title && <div className="section-heading"><h2>{title}</h2></div>}
     {!canEdit && <p className="results-label"><IconLock size={14} /> Editing is closed for this delivery, so items can't be added.</p>}
-    <label className="search-field"><IconSearch size={22} /><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search for milk, bread, fish…" aria-label="Search Ocado products" autoComplete="off" />{query && <button type="button" aria-label="Clear search" onClick={() => setQuery('')}><IconX size={18} /></button>}</label>
-    {loading && <ToastMessage message="Searching the shelves…" toastKey="search-loading" duration={0} />}
+    <form className="search-bar" role="search" onSubmit={(event) => { event.preventDefault(); dismissKeyboard(input.current); setSubmitted((value) => value + 1) }}>
+      <label className="search-field"><IconSearch size={22} aria-hidden="true" /><input ref={input} type="search" enterKeyHint="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search for milk, bread, fish…" aria-label="Search Ocado products" autoComplete="off" autoCorrect="off" spellCheck={false} />{query && <button type="button" aria-label="Clear search" onClick={() => { setQuery(''); input.current?.focus() }}><IconX size={18} /></button>}</label>
+      <span className={`search-progress ${loading ? 'is-active' : ''}`} aria-hidden="true" />
+    </form>
+    {loading && <span className="visually-hidden" role="status">Searching…</span>}
     {error && <ToastMessage message={error} type="error" />}
-    {query.trim().length < SEARCH_MIN_LENGTH && <Empty icon={IconSearch} title="What’s on your list?">Find your favourite groceries.</Empty>}
-    {result && !result.products?.length && <Empty icon={IconSearch} title="Nothing on this shelf">Try another name or a simpler search.</Empty>}
-    {result?.products?.length > 0 && <><p className="results-label" aria-live="polite">{result.products.length} results for “{result.query}”</p><div className="search-grid">{result.products.map((product) => <article className="search-product" key={product.sku}><div className="product-topline"><button type="button" className="product-image-button" aria-label={`View ${product.name || product.sku}`} onClick={() => onProduct(product)}><ProductImage src={product.image_url} /></button>{product.in_stock === false && <span className="stock-badge">Out of stock</span>}</div><h3><button type="button" className="product-title-button" onClick={() => onProduct(product)}>{product.name || product.sku}</button></h3><p className="pack">{product.pack}</p><Offers offers={product.offers} onOffer={onOffer} counts={counts} /><div className="product-bottom"><div><strong>{money(product.price)}</strong>{product.base_price != null && <span className="was-price">was {money(product.base_price)}</span>}{product.unit_price != null && <small>{money(product.unit_price)}{product.unit_basis ? ` / ${product.unit_basis}` : ''}</small>}</div>{renderControl ? renderControl(product) : <Quantity name={product.name || product.sku} readOnly={!canEdit} quantity={quantities.get(String(product.sku)) || 0} disabled={locked} unavailable={product.in_stock === false} onChange={(quantity) => changeQuantity({ kind: 'quantity', sku: product.sku, name: product.name, quantity }, product)} />}</div></article>)}</div></>}
-  </>
+    <div className={`search-results ${loading && result ? 'is-refreshing' : ''}`} onTouchMove={() => dismissKeyboard(input.current)}>
+      {short && <Empty icon={IconSearch} title="What’s on your list?">Find your favourite groceries.</Empty>}
+      {!short && !result && loading && <div className="search-grid" aria-hidden="true">{[0, 1, 2, 3].map((index) => <div className="search-product search-skeleton" key={index}><span className="skeleton-block" /><span className="skeleton-line" /><span className="skeleton-line short" /></div>)}</div>}
+      {!short && result && !result.products?.length && !loading && <Empty icon={IconSearch} title="Nothing on this shelf">Try another name or a simpler search.</Empty>}
+      {!short && result?.products?.length > 0 && <><p className="results-label" aria-live="polite">{result.products.length} results for “{result.query}”</p><div className="search-grid">{result.products.map((product) => <article className="search-product" key={product.sku}><div className="product-topline"><button type="button" className="product-image-button" aria-label={`View ${product.name || product.sku}`} onClick={() => onProduct(product)}><ProductImage src={product.image_url} /></button>{product.in_stock === false && <span className="stock-badge">Out of stock</span>}</div><h3><button type="button" className="product-title-button" onClick={() => onProduct(product)}>{product.name || product.sku}</button></h3><p className="pack">{product.pack}</p><Offers offers={product.offers} onOffer={onOffer} counts={counts} /><div className="product-bottom"><div><strong>{money(product.price)}</strong>{product.base_price != null && <span className="was-price">was {money(product.base_price)}</span>}{product.unit_price != null && <small>{money(product.unit_price)}{product.unit_basis ? ` / ${product.unit_basis}` : ''}</small>}</div>{renderControl ? renderControl(product) : <Quantity name={product.name || product.sku} readOnly={!canEdit} quantity={quantities.get(String(product.sku)) || 0} disabled={locked} unavailable={product.in_stock === false} onChange={(quantity) => changeQuantity({ kind: 'quantity', sku: product.sku, name: product.name, quantity }, product)} />}</div></article>)}</div></>}
+    </div>
+  </div>
 }
 
 function Slots({ queue, targetId, locked, action, reportError }) {
@@ -401,11 +426,36 @@ function Account({ auth, busy, authenticate, accessExpired, selectAccount, queue
   </>
 }
 
+const DIALOG_EXIT_MS = 170
+
 function Confirm({ title, children, onClose, closeLabel = 'Go back' }) {
   const ref = useRef(null)
   const titleId = useId()
-  useEffect(() => { ref.current.showModal() }, [])
-  return <dialog ref={ref} className="confirm-dialog" aria-labelledby={titleId} onCancel={onClose} onClose={onClose}><div className="dialog-heading"><h2 id={titleId}>{title}</h2><button type="button" className="icon-button" aria-label="Close confirmation" onClick={onClose}><IconX size={22} /></button></div>{children}<button type="button" className="button button-outline" onClick={onClose}>{closeLabel}</button></dialog>
+  const [closing, setClosing] = useState(false)
+  const timer = useRef(null)
+  useEffect(() => {
+    const dialog = ref.current
+    if (!dialog.open) dialog.showModal()
+    return () => window.clearTimeout(timer.current)
+  }, [])
+  // Play the closing animation, then let the parent unmount the dialog.
+  const close = useCallback(() => {
+    if (timer.current) return
+    setClosing(true)
+    timer.current = window.setTimeout(onClose, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : DIALOG_EXIT_MS)
+  }, [onClose])
+  return <dialog ref={ref} className={`confirm-dialog ${closing ? 'is-closing' : ''}`} aria-labelledby={titleId}
+    onCancel={(event) => { event.preventDefault(); close() }}
+    onClick={(event) => {
+      // A click on the dimmed backdrop lands on the dialog itself, outside its box.
+      if (event.target !== ref.current) return
+      const box = ref.current.getBoundingClientRect()
+      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) close()
+    }}>
+    <div className="dialog-heading"><h2 id={titleId}>{title}</h2><button type="button" className="icon-button" aria-label="Close" onClick={close}><IconX size={22} /></button></div>
+    {children}
+    <button type="button" className="button button-outline" onClick={close}>{closeLabel}</button>
+  </dialog>
 }
 
 function ShopError({ error, accessExpired, clearError, refresh }) {
@@ -433,14 +483,37 @@ export default function App() {
   const [offer, setOffer] = useState(null)
   const [product, setProduct] = useState(null)
   const [online, setOnline] = useState(navigator.onLine)
-  useEffect(() => { setCheckout(false); setOffer(null); setProduct(null); setDeliveryPicker(false) }, [shop.auth?.account_id, shop.auth?.account_version])
+  // The delivery chosen in the picker, shown in the header while its basket loads.
+  const [picked, setPicked] = useState(null)
+  const [focusSearch, setFocusSearch] = useState(false)
+  const keyboardProxy = useRef(null)
+  useEffect(() => { setCheckout(false); setOffer(null); setProduct(null); setDeliveryPicker(false); setPicked(null) }, [shop.auth?.account_id, shop.auth?.account_version])
+  // Re-rendering the whole shop every second made scrolling and typing stutter.
+  // Only the save countdown needs a per-second clock; edit cut-offs are minutes apart.
+  const counting = shop.queue?.status === 'pending' && Boolean(shop.queue?.due_at)
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), counting ? 1000 : 20000)
+    return () => window.clearInterval(timer)
+  }, [counting])
+  useEffect(() => {
     const update = () => setOnline(navigator.onLine)
     window.addEventListener('online', update)
     window.addEventListener('offline', update)
-    return () => { window.clearInterval(timer); window.removeEventListener('online', update); window.removeEventListener('offline', update) }
+    return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update) }
   }, [])
+  // While a phone keyboard is up, the bottom navigation, total and toasts float
+  // over the few results still visible. Tuck them away until typing stops.
+  useEffect(() => {
+    if (!window.matchMedia('(pointer: coarse)').matches) return undefined
+    const typing = (element) => element?.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]), textarea, select') && !element.classList.contains('keyboard-proxy')
+    const update = () => document.documentElement.classList.toggle('keyboard-open', typing(document.activeElement))
+    const later = () => window.setTimeout(update, 0)
+    document.addEventListener('focusin', update)
+    document.addEventListener('focusout', later)
+    return () => { document.removeEventListener('focusin', update); document.removeEventListener('focusout', later); document.documentElement.classList.remove('keyboard-open') }
+  }, [])
+  useEffect(() => { if (picked && shop.state?.target_id === picked.order_id) setPicked(null) }, [picked, shop.state?.target_id])
   const ready = isReady(shop.auth)
   const canManageSettings = shop.auth?.can_manage_settings === true
   const order = shop.state?.order
@@ -457,7 +530,26 @@ export default function App() {
   const counts = offerCounts(effectiveLines)
   const totalItems = lines.reduce((sum, line) => sum + line.quantity, 0)
   const total = estimatedTotal(basket?.total, lines)
-  const navigate = (next) => { setTab(next); document.getElementById('shop-content')?.focus({ preventScroll: true }) }
+  const navigate = (next) => {
+    if (next !== tab) window.scrollTo({ top: 0 })
+    setFocusSearch(false)
+    setTab(next)
+    document.getElementById('shop-content')?.focus({ preventScroll: true })
+  }
+  const openSearch = () => {
+    // iOS only raises the keyboard for a focus made during the tap itself, and the
+    // search field doesn't exist yet. Focus a stand-in now; the field takes over.
+    keyboardProxy.current?.focus({ preventScroll: true })
+    window.scrollTo({ top: 0 })
+    setTab('search')
+    setFocusSearch(true)
+    // If the field can't appear (the basket is still loading), drop the keyboard.
+    window.setTimeout(() => { if (document.activeElement === keyboardProxy.current) keyboardProxy.current.blur() }, 800)
+  }
+  const chooseDelivery = (next) => {
+    setPicked(next)
+    return shop.selectDelivery(next.order_id).then((accepted) => { if (!accepted) setPicked(null); return accepted })
+  }
   const reservedLocked = shop.busy || shop.syncing || shop.stale || shop.accessExpired || !online
   const saveExclusion = async (line, quantity) => {
     const accepted = await shop.setReservedRule({ sku: line.sku, name: line.name || line.sku, quantity })
@@ -466,29 +558,34 @@ export default function App() {
   const basketProps = { reserved: shop.state?.reserved, reservedLocked, onReservedRule: saveExclusion, lines, basket, order, queue: shop.queue, locked, quantityLocked, changeQuantity, canEdit, onOffer: setOffer, offerCounts: counts, onProduct: setProduct, onSearch: () => navigate('search'), onCheckout: () => setCheckout({ ...shop.selection, target_id: shop.targetId }) }
   return <div className="ocado-app">
     <a className="skip-link" href="#shop-content">Skip to shop</a>
-    <header className="app-header"><div className="header-inner"><a className="brand" href="#" onClick={(event) => { event.preventDefault(); navigate('basket') }} aria-label="Shared shop basket"><span className="brand-mark"><IconLeaf size={24} stroke={1.6} /></span><span>ocado<span className="brand-subtitle">the shared shop</span></span></a><button type="button" className="text-button" disabled={shop.busy || shop.syncing || !online || !ready} onClick={shop.refresh}>{shop.syncing ? 'Updating…' : 'Refresh'}</button></div></header>
-    <div className="app-layout"><EditingStatus key={`${shop.auth?.account_id}:${shop.auth?.account_version}`} queue={shop.queue} products={shop.state?.change_products} undo={shop.undo} retry={() => shop.retry()} check={() => shop.check()} now={now} editingClosed={queuedEditingClosed(shop.queue, shop.targetId, order, now)} busy={shop.busy || !online || shop.accessExpired} cancel={() => shop.cancel({ ...shop.selection, target_id: shop.queue.target_id })} /><DeliveryCard order={order} queue={shop.queue} ready={ready} loading={shop.loading} onSlots={() => navigate('slots')} onPick={() => setDeliveryPicker(true)} total={basket?.total} canEdit={canEdit} targetId={shop.targetId} earlier={shop.state?.earlier_delivery} />
+    <header className="app-header"><div className="header-inner">
+      <a className="brand" href="#" onClick={(event) => { event.preventDefault(); navigate('basket') }} aria-label="Shared shop basket"><span className="brand-mark"><IconLeaf size={22} stroke={1.6} /></span><span>ocado<span className="brand-subtitle">the shared shop</span></span></a>
+      {currentTab !== 'search' ? <button type="button" className="header-search" onClick={openSearch} disabled={!ready}><IconSearch size={18} aria-hidden="true" /><span>Search groceries</span></button> : <span className="header-spacer" />}
+      <DeliveryPill order={order} picked={picked} ready={ready} loading={shop.loading || (shop.syncing && !shop.state)} canEdit={canEdit} earlier={shop.state?.earlier_delivery} onPick={() => setDeliveryPicker(true)} />
+    </div></header>
+    <input ref={keyboardProxy} className="keyboard-proxy" type="text" tabIndex={-1} aria-hidden="true" />
+    <div className="app-layout"><EditingStatus key={`${shop.auth?.account_id}:${shop.auth?.account_version}`} queue={shop.queue} products={shop.state?.change_products} undo={shop.undo} retry={() => shop.retry()} check={() => shop.check()} now={now} editingClosed={queuedEditingClosed(shop.queue, shop.targetId, order, now)} busy={shop.busy || !online || shop.accessExpired} cancel={() => shop.cancel({ ...shop.selection, target_id: shop.queue.target_id })} />
     <div className="workspace">
       {!online && <ToastMessage message="You’re offline. Reconnect before making changes." toastKey="offline" type="error" />}
       {shop.error && <ShopError {...shop} />}
       {shop.auth?.reserved_warnings?.map((run) => <div className="reserved-warning" role="alert" key={run.order_id}><IconAlertTriangle size={20} aria-hidden="true" /><div><strong>Reserved delivery needs attention</strong><p>{run.warning}</p><button type="button" className="text-button" onClick={() => navigate('reserved')}>Review Reserved rules</button></div></div>)}
       {shop.otherDeliveryPending && <ToastMessage message="Changes for another delivery are waiting to save." toastKey="other-delivery" />}
-      <main id="shop-content" className="content-panel" tabIndex={-1} aria-busy={shop.loading || shop.syncing}>
+      <main id="shop-content" className="content-panel" tabIndex={-1} aria-busy={shop.loading || shop.syncing}><ErrorBoundary resetKey={currentTab}><div className="tab-view" key={currentTab}>
         {shop.loading && !shop.auth ? <ToastMessage message="Opening your shop…" toastKey="shop-loading" duration={0} /> : <>
-          {ready && shop.stale && !shop.error && <ToastMessage message="Refresh the basket before making changes." type="error" />}
+          {ready && shop.stale && !shop.error && <ToastMessage message="Your basket is out of date. Updating it…" toastKey="basket-stale" duration={0} action={{ label: 'Refresh', onClick: shop.refresh }} />}
 
           {(canManageSettings && (!ready || currentTab === 'account')) ? <Account key={`${shop.auth?.account_id}:${shop.auth?.account_version}`} selectAccount={shop.selectAccount} queueBlocked={['pending', 'running', 'failed'].includes(shop.queue?.status)} auth={shop.auth} busy={shop.busy} authenticate={shop.authenticate} accessExpired={shop.accessExpired} /> : !ready ? <ToastMessage message="Please ask Nikhil to reconnect Ocado. Your booked delivery is still with Ocado." toastKey="shop-disconnected" type="error" /> : !shop.state ? <ToastMessage message={shop.syncing ? 'Loading your basket…' : 'Refresh the shop to try again.'} toastKey="basket-loading" type={shop.syncing ? 'info' : 'error'} duration={shop.syncing ? 0 : 9000} /> : <>
             {currentTab === 'reserved' && <ReservedRules key={`${shop.auth?.account_id}:${shop.auth?.account_version}`} selection={shop.selection} reportError={shop.reportError} lines={effectiveLines} order={order} locked={reservedLocked} revision={shop.auth?.reserved_revision} onSaved={shop.refresh} onViewDelivery={async (id) => { if (await shop.selectDelivery(id)) navigate('basket') }} renderSearch={(renderControl) => <Search lines={[]} canEdit title="Find products" reportError={shop.reportError} onProduct={(next) => setProduct({ ...next, rulesOnly: true })} onOffer={(next) => setOffer({ ...next, rulesOnly: true })} renderControl={renderControl} />} />}
             {currentTab === 'basket' && <Basket {...basketProps} />}
-            {currentTab === 'search' && <Search key={`${shop.auth?.account_id}:${shop.auth?.account_version}`} lines={effectiveLines} locked={quantityLocked} canEdit={canEdit} changeQuantity={changeQuantity} reportError={shop.reportError} onProduct={setProduct} onOffer={setOffer} offerCounts={counts} />}
+            {currentTab === 'search' && <Search key={`${shop.auth?.account_id}:${shop.auth?.account_version}`} autoFocus={focusSearch} title={null} lines={effectiveLines} locked={quantityLocked} canEdit={canEdit} changeQuantity={changeQuantity} reportError={shop.reportError} onProduct={setProduct} onOffer={setOffer} offerCounts={counts} />}
             {currentTab === 'slots' && <Slots key={`${shop.auth?.account_id}:${shop.auth?.account_version}`} queue={shop.queue} targetId={shop.targetId} locked={locked} action={shop.action} reportError={shop.reportError} />}
           </>}
         </>}
-      </main><p className="app-footnote">Prices and offers are confirmed by Ocado. Times shown for the UK.</p>
+      </div></ErrorBoundary></main><p className="app-footnote">Prices and offers are confirmed by Ocado. Times shown for the UK.</p>
     </div></div>
     <nav className="bottom-nav" aria-label="Shared shop navigation">{tabs.filter(({ id }) => (id !== 'account' || canManageSettings) && (id !== 'slots' || canEdit)).map(({ id, label, icon: Icon }) => <button type="button" key={id} className={currentTab === id ? 'active' : ''} aria-current={currentTab === id ? 'page' : undefined} onClick={() => navigate(id)}><span className="nav-icon"><Icon size={23} stroke={currentTab === id ? 2 : 1.6} />{id === 'basket' && totalItems > 0 && <span className="nav-badge">{totalItems > 99 ? '99+' : totalItems}</span>}</span><span>{label}</span></button>)}</nav>
     {currentTab !== 'reserved' && ready && shop.state && total.amount != null && <button type="button" className="total-pill" aria-label={`${total.estimated ? 'Estimated basket total' : 'Basket total'} ${money(total.amount)}. View basket`} onClick={() => navigate('basket')}><IconBasket size={18} aria-hidden="true" /><span>{total.estimated ? 'Est.' : 'Total'}</span><strong>{money(total.amount)}{total.partial ? '+' : ''}</strong></button>}
-    {deliveryPicker && <DeliveryPicker key={`${shop.auth?.account_id}:${shop.auth?.account_version}`} selection={shop.selection} targetId={shop.targetId} queue={shop.queue} busy={shop.busy || shop.syncing} onSelect={shop.selectDelivery} onClose={() => setDeliveryPicker(false)} />}
+    {deliveryPicker && <DeliveryPicker key={`${shop.auth?.account_id}:${shop.auth?.account_version}`} selection={shop.selection} targetId={picked?.order_id ?? shop.targetId} queue={shop.queue} busy={shop.busy} initial={shop.state?.deliveries} onSelect={chooseDelivery} onClose={() => setDeliveryPicker(false)} />}
     {product && <ProductDetails key={`${shop.auth?.account_id}:${shop.auth?.account_version}:${product.sku}`} initial={product} selection={shop.selection} onClose={() => setProduct(null)} onOffer={(next) => { setProduct(null); setOffer({ ...next, rulesOnly: product.rulesOnly }) }} />}
     {offer && <OfferPicker key={`${shop.auth?.account_id}:${shop.auth?.account_version}:${offer.id}`} offer={offer} lines={effectiveLines} locked={locked || offer.rulesOnly} canEdit={canEdit && !offer.rulesOnly} selection={shop.selection} targetId={shop.targetId} addOffer={shop.addOffer} addSingle={changeQuantity} reportError={shop.reportError} onClose={() => setOffer(null)} />}
     {checkout && <Confirm title="Place your order?" onClose={() => setCheckout(false)}>
