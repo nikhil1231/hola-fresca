@@ -98,6 +98,8 @@ function DeliveryPicker({ selection, targetId, queue, busy, initial, onSelect, o
 
 function EditingStatus({ queue, busy, cancel, undo, retry, check, products, now, editingClosed }) {
   const held = queue?.status === 'pending' && !queue?.due_at && Boolean(queue?.error)
+  // The server keeps only the changes that didn't land when Ocado saved the rest.
+  const partlySaved = held && queue.error.startsWith('Ocado saved some')
   const [open, setOpen] = useState(false)
   const { notify, dismiss } = useToasts()
   const previous = useRef(null)
@@ -107,7 +109,7 @@ function EditingStatus({ queue, busy, cancel, undo, retry, check, products, now,
     const before = previous.current
     previous.current = queue?.status
     let message = null
-    if (queue?.status === 'pending' && queue.actions?.length) message = held ? 'Ocado didn’t take your changes. You can try again.' : editingClosed ? 'Editing has closed. Please review your unsaved changes.' : 'Changes noted. You can keep shopping.'
+    if (queue?.status === 'pending' && queue.actions?.length) message = partlySaved ? 'Some changes didn’t save. Please review them.' : held ? 'Ocado didn’t take your changes. You can try again.' : editingClosed ? 'Editing has closed. Please review your unsaved changes.' : 'Changes noted. You can keep shopping.'
     if (queue?.status === 'succeeded' && before && before !== 'succeeded') message = 'Your changes have been saved.'
     if (queue?.status === 'failed' && before !== 'failed') message = 'Please review your changes.'
     if (message) notify(message, { key: 'editing', type: queue.status === 'failed' || (queue.status === 'pending' && editingClosed) ? 'error' : 'success' })
@@ -125,7 +127,7 @@ function EditingStatus({ queue, busy, cancel, undo, retry, check, products, now,
 
     {open && active && <Confirm title="Your changes" closeLabel="Keep shopping" onClose={() => setOpen(false)}>
       <div className={`save-summary editing-${queue.status}`}>{progress}<strong>{title}</strong></div>
-      <p className="muted">{held ? 'Ocado did not accept these changes. We checked that the order was unchanged. You can send them again.' : queue.status === 'pending' ? editingClosed ? 'Editing has closed for this delivery. These changes haven’t been saved. You can cancel them below.' : 'Take your time. We’ll save these automatically when you’ve finished making changes. The little circle shows the time left.' : queue.status === 'running' ? 'We’re saving these with Ocado. Please wait a moment.' : 'We couldn’t confirm that everything saved. Check your order on Ocado before trying again.'}</p>
+      <p className="muted">{partlySaved ? 'Ocado saved your other changes but not these, often because an item isn’t available for this delivery. You can send them again or cancel them.' : held ? 'Ocado did not accept these changes. We checked that the order was unchanged. You can send them again.' : queue.status === 'pending' ? editingClosed ? 'Editing has closed for this delivery. These changes haven’t been saved. You can cancel them below.' : 'Take your time. We’ll save these automatically when you’ve finished making changes. The little circle shows the time left.' : queue.status === 'running' ? 'We’re saving these with Ocado. Please wait a moment.' : 'We couldn’t confirm that everything saved. Check your order on Ocado before trying again.'}</p>
       <ul className="change-list">{queue.actions.map((action) => <li key={action.id}>
         <span className="change-symbol" aria-hidden="true">{action.kind === 'quantity' ? <ProductImage src={products?.[action.sku]?.image_url} /> : action.kind === 'slot' ? <IconTruckDelivery size={22} /> : <IconCheck size={22} />}</span>
         <div><strong>{action.kind === 'quantity' ? action.name || action.sku : action.kind === 'slot' ? 'Delivery time' : 'Place your order'}</strong><p>{action.kind === 'quantity' ? action.quantity === 0 ? 'Remove from basket' : `${action.quantity} ${action.quantity === 1 ? 'pack' : 'packs'}${action.original_quantity != null ? ` · previously ${action.original_quantity}` : ''}` : action.kind === 'slot' ? `${day(action.start)}, ${slotTime(action.start, action.end)}` : 'Using your saved payment method'}</p></div>

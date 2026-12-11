@@ -527,7 +527,7 @@ def check(body: CancelIn, session: Session = Depends(get_session),
         if shared.find_account(session) is None:
             return {**empty(), **_scope(session)}
         client = shared.make_client(shared.account_key(session))
-        return {**QueueStore(factory).recheck(lambda target, actions: shared.verify(client, target, actions)),
+        return {**QueueStore(factory).recheck(lambda target, actions: shared.read_back(client, target, actions)),
                 **_scope(session)}
 
 

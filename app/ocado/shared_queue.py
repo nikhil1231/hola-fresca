@@ -27,6 +27,8 @@ DEBOUNCE = timedelta(seconds=180)
 ACTIVE = {"pending", "running", "failed"}
 NOT_SAVED = ("Ocado didn't accept these changes ({reason}). We checked your order and nothing was changed, "
              "so your changes are kept here: try again, or keep editing and they'll be sent together.")
+PARTLY_SAVED = ("Ocado saved some of these changes but not {names} ({reason}); often the item can't be supplied "
+                "for this delivery. Only the changes that didn't land are kept here: try again, or clear them.")
 UNCERTAIN = ("The server stopped while this batch was running. Its changes or payment may have completed. "
              "Check the delivery on ocado.com, then cancel this queue before intentionally submitting anything again.")
 
@@ -52,6 +54,14 @@ def _out(row: OcadoSharedQueue) -> dict:
     return {"target_id": row.target_id, "due_at": _iso(row.due_at), "status": row.status,
             "actions": json.loads(row.actions_json) if row.status in ACTIVE else [],
             "error": row.error, "updated_at": _iso(row.updated_at)}
+
+
+def _held(outcome: str, remaining: list[dict] | None, reason: str) -> dict:
+    """The pending row for a batch that is safe to send again: all of it, or what didn't land."""
+    if outcome == shared.PARTIAL and remaining:
+        names = ", ".join(a.get("name") or a.get("sku") or "the new delivery slot" for a in remaining)
+        return {"actions_json": json.dumps(remaining), "error": PARTLY_SAVED.format(names=names, reason=reason)}
+    return {"error": NOT_SAVED.format(reason=reason)}
 
 
 class QueueStore:
@@ -225,17 +235,19 @@ class QueueStore:
             db.commit()
             return {**batch, "version": row.version + 1}
 
-    def settle(self, version: int, reason: str, outcome: str, *, now: datetime | None = None) -> None:
+    def settle(self, version: int, reason: str, outcome: str, remaining: list[dict] | None = None, *,
+               now: datetime | None = None) -> None:
         """Record a failed run by what Ocado shows afterwards, not by the exception alone.
 
         Applied: it landed despite the error, so it succeeded. Unchanged: nothing
         landed, so the batch goes back to an editable pending state with no timer —
         it is resubmitted only when someone retries or edits again, never by itself.
+        Partial: the same, keeping only the ``remaining`` actions that didn't land.
         Anything else stays ``failed`` for a person to check on ocado.com."""
         if outcome == shared.APPLIED:
             self.finish(version, None, now=now)
             return
-        if outcome != shared.UNCHANGED:
+        if outcome not in (shared.UNCHANGED, shared.PARTIAL):
             self.finish(version, f"{reason}. Changes or checkout may be incomplete; check Ocado before cancelling "
                                  "and intentionally submitting another batch.", now=now)
             return
@@ -243,22 +255,23 @@ class QueueStore:
             row = self._row(db)
             if row is None or row.version != version or row.status != "running":
                 raise shared.SharedError("The claimed batch changed while it was executing")
-            self._cas(db, row, status="pending", due_at=None, error=NOT_SAVED.format(reason=reason.rstrip(".")),
-                      updated_at=now or utcnow())
+            self._cas(db, row, status="pending", due_at=None, updated_at=now or utcnow(),
+                      **_held(outcome, remaining, reason.rstrip(".")))
 
-    def recheck(self, outcome_for: Callable[[str, list[dict]], str], *, now: datetime | None = None) -> dict:
+    def recheck(self, read_back: Callable[[str, list[dict]], tuple[str, list[dict]]], *,
+                now: datetime | None = None) -> dict:
         """Re-read Ocado for a failed batch. Caller MUST hold the account lock."""
         with self.factory() as db:
             row = self._row(db)
             if row is None or row.status != "failed":
                 return _out(row) if row is not None else empty()
-            outcome = outcome_for(row.target_id, json.loads(row.actions_json))
+            outcome, remaining = read_back(row.target_id, json.loads(row.actions_json))
             if outcome == shared.APPLIED:
                 self._cas(db, row, status="succeeded", actions_json="[]", error=None, due_at=None,
                           updated_at=now or utcnow())
-            elif outcome == shared.UNCHANGED:
+            elif outcome in (shared.UNCHANGED, shared.PARTIAL):
                 self._cas(db, row, status="pending", due_at=None, updated_at=now or utcnow(),
-                          error=NOT_SAVED.format(reason="the last attempt failed"))
+                          **_held(outcome, remaining, "the last attempt failed"))
             else:
                 raise shared.SharedError("Ocado's order doesn't match either the old or the requested basket; "
                                          "check it on ocado.com, then clear these changes")
@@ -311,10 +324,11 @@ class Worker:
                     shared.execute(client, batch["target_id"], batch["actions"])
                 except Exception as exc:  # upstream failures are retained, never automatically retried
                     log.warning("Shared Ocado batch failed: %s", exc, exc_info=True)
-                    outcome = shared.verify(client, batch["target_id"], batch["actions"]) \
-                        if client is not None else shared.UNKNOWN
+                    outcome, remaining = shared.read_back(client, batch["target_id"], batch["actions"]) \
+                        if client is not None else (shared.UNKNOWN, batch["actions"])
                     log.info("Shared Ocado batch read back as %s", outcome)
-                    self.store.settle(batch["version"], str(exc).rstrip(".") or type(exc).__name__, outcome, now=now)
+                    self.store.settle(batch["version"], str(exc).rstrip(".") or type(exc).__name__, outcome, remaining,
+                                      now=now)
                 else:
                     self.store.finish(batch["version"], None, now=now)
                 return True

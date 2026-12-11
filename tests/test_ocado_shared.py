@@ -1173,8 +1173,64 @@ def test_refused_batch_in_an_unexplained_state_stays_failed_until_rechecked(setu
     store = _failing_run(monkeypatch, factory, people, milk_after=7)
     assert store.snapshot()["status"] == "failed"
     with pytest.raises(shared.SharedError):
-        store.recheck(lambda target, actions: shared.verify(_ReadBack(7), target, actions))
-    assert store.recheck(lambda target, actions: shared.verify(_ReadBack(2), target, actions))["status"] == "pending"
+        store.recheck(lambda target, actions: shared.read_back(_ReadBack(7), target, actions))
+    assert store.recheck(lambda target, actions: shared.read_back(_ReadBack(2), target, actions))["status"] == "pending"
+
+
+class _Basket:
+    """An order read back with the given item quantities."""
+
+    def __init__(self, items):
+        self.items = items
+
+    def get_order(self, order_id):
+        return {**booked(order_id), "items": [{"product": sku, "quantity": q} for sku, q in self.items.items()]}
+
+    def orders(self, pending=True):
+        return [booked("order")]
+
+
+def _two_item_batch(monkeypatch, factory, people, after):
+    """Remove houmous and add asparagus; the run raises, then Ocado shows ``after``."""
+    store = QueueStore(factory)
+    store.enqueue_many("order", "order", [_quantity("houmous", 0), _quantity("asparagus", 1)], people[0],
+                       now=NOW, quantities={"houmous": 1, "asparagus": 0})
+
+    def boom(*_):
+        raise RuntimeError("Checkout completed but the order's basket differs from the requested quantities")
+    monkeypatch.setattr(shared, "execute", boom)
+    assert Worker(factory, client_factory=lambda _key: _Basket(after)).step(now=NOW + timedelta(seconds=180))
+    return store
+
+
+def test_partly_saved_batch_keeps_only_what_did_not_land(setup_shared, monkeypatch):
+    factory, people, _owner = setup_shared
+    store = _two_item_batch(monkeypatch, factory, people, after={})  # houmous gone, asparagus never added
+    held = store.snapshot()
+    assert held["status"] == "pending" and held["due_at"] is None
+    assert [a["sku"] for a in held["actions"]] == ["asparagus"]
+    assert "asparagus" in held["error"] and "saved some" in held["error"]
+    assert store.claim(now=NOW + timedelta(days=1)) is None  # never resent by itself
+    assert store.retry("order", now=NOW + timedelta(minutes=5))["actions"][0]["sku"] == "asparagus"
+
+
+def test_check_resolves_a_batch_that_was_left_failed_after_landing_partly(setup_shared, monkeypatch):
+    factory, people, _owner = setup_shared
+    store = _two_item_batch(monkeypatch, factory, people, after={"houmous": 3})  # neither side: unexplained
+    assert store.snapshot()["status"] == "failed"
+    with pytest.raises(shared.SharedError):
+        store.recheck(lambda target, actions: shared.read_back(_Basket({"houmous": 3}), target, actions))
+    held = store.recheck(lambda target, actions: shared.read_back(_Basket({}), target, actions))
+    assert held["status"] == "pending" and [a["sku"] for a in held["actions"]] == ["asparagus"]
+
+
+def test_read_back_sorts_each_change():
+    actions = [{**_quantity("houmous", 0), "original_quantity": 1}, {**_quantity("asparagus", 1), "original_quantity": 0}]
+    assert shared.read_back(_Basket({"asparagus": 1}), "order", actions) == (shared.APPLIED, [])
+    assert shared.read_back(_Basket({"houmous": 1}), "order", actions)[0] == shared.UNCHANGED
+    assert shared.read_back(_Basket({}), "order", actions) == (shared.PARTIAL, [actions[1]])
+    assert shared.read_back(_Basket({"houmous": 2}), "order", actions)[0] == shared.UNKNOWN
+    assert shared.verify(_Basket({}), "order", actions) == shared.PARTIAL
 
 
 def test_search_repeats_are_answered_from_memory_and_a_challenge_is_a_429(shared_api, monkeypatch):

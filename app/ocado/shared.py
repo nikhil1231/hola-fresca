@@ -351,49 +351,69 @@ def checkout_cart(client: OcadoClient) -> None:
         raise SharedError("Checkout completed but the new order could not be verified. Check ocado.com before trying again", 502)
 
 
-APPLIED, UNCHANGED, UNKNOWN = "applied", "unchanged", "unknown"
+APPLIED, UNCHANGED, PARTIAL, UNKNOWN = "applied", "unchanged", "partial", "unknown"
 
 
 def verify(client: OcadoClient, target_id: str, actions: list[dict]) -> str:
-    """Read-only: did a failed batch land on Ocado, not land at all, or something between?
+    """Read-only: did a failed batch land on Ocado, not land at all, or something between?"""
+    return read_back(client, target_id, actions)[0]
+
+
+def read_back(client: OcadoClient, target_id: str, actions: list[dict]) -> tuple[str, list[dict]]:
+    """Read-only: what a failed batch left on Ocado, and which of its actions are still to send.
 
     ``unchanged`` means every quantity and the slot still match what the shop showed
-    before the batch, so resubmitting it cannot double-apply anything. A checkout of
-    the plain cart can't be told apart from "nothing happened", so it is ``unknown``.
+    before the batch, so resubmitting it cannot double-apply anything. ``partial`` means
+    each action either landed or still shows its old value (Ocado saved the edit but
+    dropped an item it couldn't supply); the actions that didn't land come back, and
+    resending only those can't double-apply anything either. A checkout of the plain
+    cart can't be told apart from "nothing happened", so it is ``unknown``, as is any
+    value that matches neither side.
     """
+    unknown = (UNKNOWN, list(actions))
     quantities = [a for a in actions if a["kind"] == "quantity"]
-    slot = next((a for a in reversed(actions) if a["kind"] == "slot"), None)
+    slots = [a for a in actions if a["kind"] == "slot"]
+    slot = slots[-1] if slots else None
     try:
         target(client, target_id)  # the delivery itself moved on: resending can't be right
     except Exception:  # noqa: BLE001
-        return UNKNOWN
+        return unknown
     try:
         if target_id == "cart":
             if any(a["kind"] == "checkout" for a in actions):
-                return UNKNOWN
+                return unknown
             from app.ocado.sync import cart_quantities
 
             have = cart_quantities(client.cart_view())
             slot_now = None
             if slot is not None:
-                return UNKNOWN  # a cart reservation isn't cheaply readable back
+                return unknown  # a cart reservation isn't cheaply readable back
         else:
             order = client.get_order(target_id)
             have = {str(item["product"]): item["quantity"] for item in order.get("items") or []}
             slot_now = str(order.get("slotId")) if order.get("slotId") is not None else None
     except Exception:  # noqa: BLE001 - can't read it back: say so, never guess
         log.warning("ocado shared: couldn't read back target %s after a failed batch", target_id, exc_info=True)
-        return UNKNOWN
-    wanted = all(have.get(a["sku"], 0) == a["quantity"] for a in quantities) and (
-        slot is None or slot_now == str(slot["slot_id"]))
-    if wanted:
-        return APPLIED
+        return unknown
+    landed = [have.get(a["sku"], 0) == a["quantity"] for a in quantities]
+    slot_landed = slot is None or slot_now == str(slot["slot_id"])
+    if all(landed) and slot_landed:
+        return APPLIED, []
     if any(a.get("original_quantity") is None for a in quantities) or (
             slot is not None and slot.get("original_slot_id") is None):
-        return UNKNOWN
-    before = all(have.get(a["sku"], 0) == a["original_quantity"] for a in quantities) and (
-        slot is None or slot_now == str(slot["original_slot_id"]))
-    return UNCHANGED if before else UNKNOWN
+        return unknown
+    untouched = [have.get(a["sku"], 0) == a["original_quantity"] for a in quantities]
+    slot_untouched = slot is None or slot_now == str(slot["original_slot_id"])
+    if all(untouched) and slot_untouched:
+        return UNCHANGED, list(actions)
+    if not all(done or same for done, same in zip(landed, untouched)) or not (slot_landed or slot_untouched):
+        return unknown
+    if any(a["kind"] not in {"quantity", "slot"} for a in actions):
+        return unknown  # only quantities and the slot can be told apart one by one
+    remaining = [a for a, done in zip(quantities, landed) if not done]
+    if not slot_landed:
+        remaining += slots
+    return PARTIAL, remaining
 
 
 def execute(client: OcadoClient, target_id: str, actions: list[dict]) -> None:
