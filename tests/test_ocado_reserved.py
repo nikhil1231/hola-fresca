@@ -417,3 +417,106 @@ def test_interrupted_run_discards_only_its_own_edit_session(enabled, cart_order_
     assert fake.calls.count('cancel_edit') == cancels
     assert fake.get_order('reserved')['items'] == [{'product': 'milk', 'quantity': 1}]
     assert records(factory)[0][1] == 'completed'
+
+
+def exclude(factory, sku, name=None):
+    with factory() as db:
+        settings = db.scalar(select(OcadoReservedRules))
+        rules = [rule for rule in json.loads(settings.rules_json) if rule['sku'] != sku]
+        settings.rules_json = json.dumps(rules + [{'sku': sku, 'name': name or sku, 'quantity': 0}])
+        db.commit()
+
+
+def items(fake, order_id='reserved'):
+    return {item['product']: item['quantity'] for item in fake.get_order(order_id)['items']}
+
+
+def test_exclusion_saved_after_the_run_reaches_the_completed_delivery(enabled):
+    """Excluding an item in a delivery the rules already ran on used to do nothing until next week."""
+    factory, fake = enabled
+    fake.coming[1]['items'].append({'product': 'nuts', 'quantity': 1})
+    assert run(factory, fake)
+    assert items(fake) == {'milk': 1, 'nuts': 1}
+    exclude(factory, 'nuts')
+    assert run(factory, fake)
+    assert items(fake) == {'milk': 1}
+    assert fake.checkout_body['recurringOrder'] == {'edit': {'replaceItems': False}}
+    assert records(factory) == [('reserved', 'completed', None)]
+    assert not run(factory, fake)  # nothing left to remove; no further edits
+    assert fake.calls.count('checkout') == 2
+
+
+def test_excluded_item_that_ocado_puts_back_is_removed_again(enabled):
+    factory, fake = enabled
+    exclude(factory, 'nuts')
+    fake.coming[1]['items'].append({'product': 'nuts', 'quantity': 1})
+    assert run(factory, fake)
+    assert items(fake) == {'milk': 1}
+    # Ocado regenerates the basket from the Reserved template.
+    fake.coming[1]['items'] = [{'product': 'milk', 'quantity': 2}, {'product': 'nuts', 'quantity': 1}]
+    assert run(factory, fake)
+    # The exclusion holds; the pack count was a once-only adjustment and is left.
+    assert items(fake) == {'milk': 2}
+
+
+def test_completed_delivery_without_stray_exclusions_is_only_read(enabled):
+    factory, fake = enabled
+    assert run(factory, fake)
+    before = len(fake.calls)
+    assert not run(factory, fake)
+    assert set(fake.calls[before:]) <= {'get_order'}
+
+
+def test_item_put_back_through_the_app_stays_until_excluded_again(shared_api, factory):
+    from app.ocado.shared_queue import Worker
+
+    api, fake, _, _, _ = shared_api
+    _login(api)
+    reserved_fake = ReservedClient()
+    with factory() as db:
+        account = shared.require_account(db)
+        db.add(OcadoReservedRules(account_id=account.id, user_id=account.user_id, enabled=1,
+                                 rules_json=json.dumps([{'sku': 'nuts', 'name': 'Nuts', 'quantity': 0}])))
+        db.add(OcadoReservedRun(account_id=account.id, user_id=account.user_id, order_id='reserved',
+                               status='completed', rules_json='[]', updated_at=NOW))
+        db.commit()
+        with shared.using_account(db):
+            Worker._note_reserved(db, {'target_id': 'reserved', 'actions': [
+                {'kind': 'quantity', 'sku': 'nuts', 'name': 'Nuts', 'quantity': 1},
+                {'kind': 'quantity', 'sku': 'bread', 'name': 'Bread', 'quantity': 1}]})
+    reserved_fake.coming[1]['items'].append({'product': 'nuts', 'quantity': 1})
+    assert not run(factory, reserved_fake)
+    assert items(reserved_fake) == {'milk': 2, 'nuts': 1}
+    # Pressing "Don't add in Reserved deliveries" again overrides the put-back.
+    assert _post(api, '/api/ocado-shared/reserved/item',
+                 json={'sku': 'nuts', 'name': 'Nuts', 'quantity': 0}).status_code == 200
+    assert run(factory, reserved_fake)
+    assert items(reserved_fake) == {'milk': 2}
+
+
+def test_open_edit_of_the_completed_delivery_is_never_discarded(enabled):
+    factory, fake = enabled
+    assert run(factory, fake)
+    exclude(factory, 'milk')
+    view = fake.cart_view
+
+    def editing_reserved():
+        result = view()
+        result['activeCheckoutGroup']['orderId'] = 'reserved'
+        return result
+
+    fake.cart_view = editing_reserved
+    assert not run(factory, fake)
+    assert 'cancel_edit' not in fake.calls and items(fake) == {'milk': 1}
+
+
+def test_removing_an_exclusion_below_the_minimum_is_flagged(enabled):
+    factory, fake = enabled
+    assert run(factory, fake)
+    exclude(factory, 'milk')
+    fake.amount = '10.00'
+    assert run(factory, fake)
+    [(order_id, status, warning)] = records(factory)
+    assert status == 'warning' and '£40.00 minimum' in warning
+    assert items(fake) == {'milk': 1}
+    assert not run(factory, fake)

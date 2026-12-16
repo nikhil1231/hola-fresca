@@ -330,12 +330,26 @@ class Worker:
                     self.store.settle(batch["version"], str(exc).rstrip(".") or type(exc).__name__, outcome, remaining,
                                       now=now)
                 else:
+                    self._note_reserved(session, batch)
                     self.store.finish(batch["version"], None, now=now)
                 return True
         except shared.SharedError:
             # Another reader/executor owns the lock, or a CAS lost. Never start
             # upstream work on the strength of a stale snapshot.
             return False
+
+    @staticmethod
+    def _note_reserved(session: Session, batch: dict) -> None:
+        """Products a person put back into a Reserved delivery stay, despite an exclusion."""
+        from app.ocado import reserved
+
+        try:
+            account = shared.find_account(session)
+            if account is not None and batch["target_id"] != "cart":
+                reserved.note_manual(session, account.id, batch["target_id"], batch["actions"])
+        except Exception:  # noqa: BLE001 - the edit itself landed; never fail the batch over bookkeeping
+            session.rollback()
+            log.warning("Couldn't record manual Reserved choices", exc_info=True)
 
     def _run(self) -> None:
         from app.ocado import reserved

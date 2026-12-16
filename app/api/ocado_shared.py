@@ -564,7 +564,7 @@ def save_reserved_item(body: ReservedItemIn, session: Session = Depends(get_sess
                        user: User = Depends(get_current_user)):
     import json
     from app.db.models import OcadoReservedRules
-    from app.ocado.reserved import snapshot
+    from app.ocado.reserved import forget_manual, snapshot
 
     with _operation(session, blocking=False):
         _check_selection(session, body)
@@ -577,6 +577,9 @@ def save_reserved_item(body: ReservedItemIn, session: Session = Depends(get_sess
         rules = [rule for rule in rules if rule["sku"] != body.sku]
         if body.quantity is not None:
             rules.append({"sku": body.sku, "name": body.name, "quantity": body.quantity})
+        if body.quantity == 0:
+            # Excluding again also takes it out of deliveries it was put back into.
+            forget_manual(session, account.id, {body.sku})
         if len(rules) > 200:
             raise HTTPException(status_code=400, detail="You can save up to 200 Reserved rules")
         row.user_id, row.rules_json = user.id, json.dumps(rules)
@@ -591,7 +594,7 @@ def save_reserved_rules(body: ReservedRulesIn, session: Session = Depends(get_se
                         user: User = Depends(get_current_user)):
     import json
     from app.db.models import OcadoReservedRules
-    from app.ocado.reserved import snapshot
+    from app.ocado.reserved import forget_manual, snapshot
 
     if len({rule.sku for rule in body.rules}) != len(body.rules):
         raise HTTPException(status_code=400, detail="Each product can only have one Reserved rule")
@@ -604,6 +607,8 @@ def save_reserved_rules(body: ReservedRulesIn, session: Session = Depends(get_se
         if row is None:
             row = OcadoReservedRules(account_id=account.id, user_id=user.id)
             session.add(row)
+        before = {rule["sku"] for rule in json.loads(row.rules_json or "[]") if rule.get("quantity") == 0}
+        forget_manual(session, account.id, {rule.sku for rule in body.rules if rule.quantity == 0} - before)
         row.user_id, row.enabled = user.id, body.enabled
         row.rules_json = json.dumps([rule.model_dump() for rule in body.rules])
         session.commit()
