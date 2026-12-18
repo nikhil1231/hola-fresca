@@ -421,6 +421,7 @@ def add_offer_items(body: OfferSelectionIn, user: User = Depends(get_current_use
         if len(selected) != len(body.items):
             raise shared.SharedError("Choose each product once, using its quantity buttons")
         membership = {}
+        sets = set()
         for index, group in enumerate(promotion["groups"]):
             quantity = group["quantity"]
             if not isinstance(quantity, int) or not 1 <= quantity <= 50:
@@ -430,9 +431,12 @@ def add_offer_items(body: OfferSelectionIn, user: User = Depends(get_current_use
                 if sku in membership:
                     raise shared.SharedError("This offer has overlapping groups; add its products individually")
                 membership[sku] = (index, product)
-            if sum(item.quantity for sku, item in selected.items()
-                   if membership.get(sku, (None,))[0] == index) != quantity:
-                raise shared.SharedError("Choose the required number of items from each offer group")
+            chosen = sum(item.quantity for sku, item in selected.items() if membership.get(sku, (None,))[0] == index)
+            sets.add(chosen / quantity)
+        # One group: any number of packs, so several deals plus a few extra at full
+        # price. Several groups (main + side): the same whole number of sets from each.
+        if len(promotion["groups"]) > 1 and (len(sets) != 1 or not next(iter(sets)).is_integer() or 0 in sets):
+            raise shared.SharedError("Choose the same number of sets from each offer group")
         if any(sku not in membership or membership[sku][1]["in_stock"] is False for sku in selected):
             raise shared.SharedError("An item is no longer available in this offer; reopen the offer")
         confirmed = shared.basket(client, session, order, retailer=retailer)

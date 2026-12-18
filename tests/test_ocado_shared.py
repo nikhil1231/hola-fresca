@@ -787,12 +787,28 @@ def test_offer_browsing_and_atomic_selection_share_existing_queue(shared_api):
     assert not any(call in fake.calls for call in ("quantities", "checkout", "start_edit"))
 
 
+@pytest.mark.parametrize("quantities", [(4, 2), (2, 0), (3, 1)])
+def test_single_group_offer_takes_several_sets_or_extras(shared_api, quantities):
+    api, fake, _, _, _ = shared_api
+    _login(api)
+    fake.promotion = lambda identifier: _offer_payload()
+    body = _offer_selection()
+    body["items"] = [{"sku": sku, "quantity": quantity, "existing_quantity": 0}
+                     for sku, quantity in zip(["bream", "salmon"], quantities) if quantity]
+    response = _post(api, "/api/ocado-shared/offer-items", json=body)
+    assert response.status_code == 200, response.text
+    assert {a["sku"]: a["quantity"] for a in response.json()["actions"]} == {
+        sku: quantity for sku, quantity in zip(["bream", "salmon"], quantities) if quantity}
+
+
 @pytest.mark.parametrize("case", ["incomplete", "unknown", "out-of-stock", "duplicate", "stale-quantity", "stale-target", "stale-account", "grouped", "overlap"])
 def test_invalid_offer_selection_never_partially_queues(shared_api, case):
     api, fake, _, _, _ = shared_api
     _login(api)
     payload, body = _offer_payload(), _offer_selection()
-    if case == "incomplete": body["items"][0]["quantity"] = 1
+    if case == "incomplete":  # one set of mains but two sides
+        payload["promotionGroups"].append({"quantity": 1, "products": [{"productId": "side", "name": "Side dish", "available": True}]})
+        body["items"].append({"sku": "side", "quantity": 2, "existing_quantity": 0})
     if case == "unknown": body["items"][1]["sku"] = "other"
     if case == "out-of-stock": payload["promotionGroups"][0]["products"][0]["available"] = False
     if case == "duplicate": body["items"][1]["sku"] = "bream"

@@ -574,3 +574,45 @@ html.keyboard-open .toast-region { bottom: 12px; }
 .search-field input:focus-visible { outline: none; }
 .search-field:focus-within { border-color: #8852ad; box-shadow: 0 0 0 3px #8852ad33; }
 .search-progress { bottom: 11px; height: 3px; }
+
+/* Offer page: a sub-page over the current tab, with a running deal tally. */
+.offer-page-heading { align-items: center; gap: 6px; margin: -4px 0 10px -8px; display: flex; }
+.offer-page-heading h2 { margin: 0; font-size: 22px; line-height: 1.2; outline: none; }
+.offer-page-kicker { color: #683c86; text-transform: uppercase; letter-spacing: .06em; margin: 0; font-size: 11px; font-weight: 700; }
+.offer-page .offer-terms { margin-top: 0; }
+.deal-bar { z-index: 2; color: #302338; background: #f5eff9; border: 1px solid #e7d8f0; border-radius: 14px; margin: 0 0 12px; padding: 12px 14px; position: sticky; top: 8px; box-shadow: 0 6px 18px #4d216d14; }
+.deal-bar.is-whole { background: #e8f5ec; border-color: #bfe3cb; }
+.deal-bar-status { align-items: flex-start; gap: 8px; display: flex; }
+.deal-bar-status>svg { color: #1f6b3a; flex-shrink: 0; margin-top: 2px; }
+.deal-bar-status strong { font-weight: 700; }
+.deal-bar-status p { color: var(--muted); margin: 2px 0 0; font-size: 14px; }
+.deal-bar-status p strong { color: #302338; }
+.deal-bar-status s { margin-left: 6px; }
+.deal-saving { color: #1f6b3a; font-weight: 700; }
+.deal-bar-actions { gap: 8px; margin-top: 10px; display: flex; }
+.deal-bar-actions .button-primary { flex: 1; }
+.deal-bar-note { color: var(--muted); margin: 8px 0 0; font-size: 13px; }
+.offer-tools { align-items: center; gap: 10px; margin: 0 0 4px; display: flex; }
+.offer-tools .search-field { flex: 1; min-width: 0; margin: 0; }
+.offer-tools .search-field input { height: 48px; font-size: 16px; }
+.offer-sort { color: var(--muted); flex-shrink: 0; align-items: center; gap: 6px; font-size: 13px; display: flex; }
+.offer-sort select { color: #302338; background: #fff; border: 1px solid #c6b2d2; border-radius: 10px; min-height: 48px; padding: 0 10px; font: inherit; font-size: 14px; }
+.offer-page .offer-group { margin-top: 10px; }
+.offer-image-button { cursor: zoom-in; background: none; border: 0; border-radius: 10px; padding: 0; position: relative; }
+.offer-image-button:disabled { cursor: default; }
+.offer-image-zoom { color: #fff; background: #4d216dcc; border-radius: 999px; place-items: center; width: 22px; height: 22px; display: grid; position: absolute; bottom: 2px; right: 2px; }
+.offer-products .basket-line.is-chosen { background: #faf6fc; box-shadow: inset 3px 0 0 #8852ad; border-radius: 6px; padding-left: 8px; }
+.image-zoom { background: none; border: 0; max-width: 100vw; max-height: 100dvh; padding: 0; }
+.image-zoom::backdrop { background: #1d1024d9; }
+.image-zoom-frame { place-items: center; width: 100vw; height: 100dvh; padding: 56px 16px 24px; display: grid; position: relative; }
+.image-zoom-frame img { object-fit: contain; background: #fff; border-radius: 16px; width: min(560px, 100%); max-height: calc(100dvh - 140px); padding: 12px; }
+.image-zoom-frame p { color: #fff; text-align: center; margin: 10px 0 0; font-size: 15px; }
+.image-zoom-close { color: #302338; background: #fff; border: 0; border-radius: 999px; place-items: center; width: 44px; height: 44px; display: grid; position: absolute; top: max(12px, env(safe-area-inset-top)); right: 12px; box-shadow: 0 4px 14px #0004; }
+@media (width<=600px) {
+  .offer-page-heading h2 { font-size: 19px; }
+  .offer-tools { flex-wrap: wrap; }
+  .offer-tools .search-field { flex-basis: 100%; }
+  .offer-sort { width: 100%; }
+  .offer-sort select { flex: 1; }
+  .deal-bar { padding: 10px 12px; top: 6px; }
+}
