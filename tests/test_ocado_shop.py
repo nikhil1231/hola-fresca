@@ -87,3 +87,10 @@ def test_search_keeps_product_image_urls():
                              "image": {"src": "https://www.ocado.com/images-v3/milk/300x300.jpg"}}]}
     found = shop.search_results(payload, 10)
     assert found[0].image_url == "https://www.ocado.com/images-v3/milk/300x300.jpg"
+
+
+def test_search_results_carry_the_customer_rating():
+    payload = {"products": [{"productId": "p1", "name": "Pears", "price": {"current": {"amount": "1.50"}},
+                             "ratingSummary": {"overallRating": 4.36, "count": 120}}]}
+    [found] = shop.search_results(payload, 1)
+    assert (found.rating, found.ratings_count) == (4.36, 120)

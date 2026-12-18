@@ -35,6 +35,7 @@ class Line:
     offers: tuple[Offer, ...] = ()
     category: str | None = None
     price: float | None = None  # Unit estimate; cost remains the confirmed line total.
+    rating: float | None = None  # Ocado's average customer rating, out of 5.
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +61,8 @@ class Found:
     base_price: float | None = None
     offers: tuple[Offer, ...] = ()
     category: str | None = None
+    rating: float | None = None
+    ratings_count: int | None = None
 
 
 def basket(payload: Any, names: Callable[[list[str]], dict[str, str]]) -> Basket:
@@ -97,7 +100,8 @@ def search_results(payload: Any, limit: int) -> list[Found]:
                            pack=product.pack_size_raw, unit_price=product.unit_price,
                            unit_basis=product.unit_price_basis, in_stock=product.in_stock,
                            image_url=product.image_url, base_price=product.base_price,
-                           offers=offers(raw), category=frozen_category(product.category, product.is_frozen)))
+                           offers=offers(raw), category=frozen_category(product.category, product.is_frozen),
+                           rating=product.avg_rating, ratings_count=product.ratings_count))
         if len(found) >= limit:
             break
     return found

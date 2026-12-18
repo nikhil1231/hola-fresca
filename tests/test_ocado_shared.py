@@ -1343,3 +1343,22 @@ def test_a_typed_code_with_no_login_reading_the_mailbox_still_reports_busy(share
     scope = {k: api.get("/api/ocado-shared/status").json()[k] for k in ("account_id", "account_version")}
     with shared.account_lock():
         assert _post(api, "/api/ocado-shared/otp", json={"code": "123456", **scope}).status_code == 409
+
+
+def test_basket_lines_take_the_rating_from_the_catalogue_and_search_remembers_it(factory):
+    from app.ocado import shop
+    with factory() as db:
+        db.add(Product(retailer="ocado", sku="salt", name="Saxa Table Salt", image_url="salt.jpg",
+                       category="Food Cupboard", price=1.2, avg_rating=4.6))
+        db.commit()
+        shared.remember_products(db, [{"sku": "milk", "name": "Milk", "rating": 3.8, "ratings_count": 12}], retailer="ocado")
+        unrated = [{"sku": "salt", "name": "Saxa Table Salt", "rating": None}]
+        shared.remember_products(db, unrated, retailer="ocado")
+        assert unrated[0]["rating"] == 4.6
+        class Products:
+            def products(self, skus):
+                return []
+        result = shared.decorate(shop.Basket((shop.Line("salt", "Saxa Table Salt", 1, 1.2, image_url="salt.jpg"),
+                                              shop.Line("milk", "Milk", 1, 1.0)), 2.2, False),
+                                 Products(), db, retailer="ocado")
+        assert [line.rating for line in result.lines] == [4.6, 3.8]

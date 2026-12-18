@@ -283,7 +283,7 @@ export function useSharedShop() {
     if (!target || (body.target_id && body.target_id !== target)) return
     const sku = String(body.sku)
     setProducts((previous) => ({ ...previous, [sku]: { ...previous[sku], ...Object.fromEntries(Object.entries(product).filter(([, value]) => value != null)) } }))
-    const entry = { sku: body.sku, name: body.name, quantity: body.quantity, target, image_url: product.image_url, pack: product.pack, offers: product.offers, category: product.category, price: product.price }
+    const entry = { sku: body.sku, name: body.name, quantity: body.quantity, target, image_url: product.image_url, pack: product.pack, offers: product.offers, category: product.category, price: product.price, rating: product.rating }
     setOptimistic((previous) => ({ ...previous, [sku]: entry }))
     quantityWrites.current.waiting.set(sku, entry)
     void flushQuantities()

@@ -253,7 +253,10 @@ def project(basket: shop.Basket, actions: list[dict]) -> shop.Basket:
 
 
 def remember_products(session: Session, products: list[dict], *, retailer: str) -> None:
-    """Keep details already seen in search, even if a later bulk read fails."""
+    """Keep details already seen in search, even if a later bulk read fails.
+
+    A product Ocado sent without a rating gets the catalogue's, in place, so a
+    search or offer card still shows its stars."""
     if not products:
         return
     known = {p.sku: p for p in session.scalars(select(Product).where(
@@ -267,9 +270,12 @@ def remember_products(session: Session, products: list[dict], *, retailer: str) 
             known[cached.sku] = cached
         for source, target in (("name", "name"), ("image_url", "image_url"),
                                ("category", "category"), ("pack", "pack_size_raw"),
-                               ("price", "price"), ("base_price", "base_price")):
+                               ("price", "price"), ("base_price", "base_price"),
+                               ("rating", "avg_rating"), ("ratings_count", "ratings_count")):
             if product.get(source) is not None or (source == "base_price" and source in product and product.get("price") is not None):
                 setattr(cached, target, product[source])
+        if product.get("rating") is None and cached.avg_rating is not None:
+            product["rating"], product["ratings_count"] = cached.avg_rating, cached.ratings_count
     session.commit()
 
 
@@ -303,7 +309,9 @@ def decorate(basket: shop.Basket, client: OcadoClient, session: Session, *, reta
             image_url=line.image_url or (product.image_url if product else None) or (cached.image_url if cached else None),
             pack=line.pack or (product.pack if product else None) or (cached.pack_size_raw if cached else None),
             offers=line.offers or (product.offers if product else ()), category=category,
-            price=price if price is not None else line.price))
+            price=price if price is not None else line.price,
+            rating=line.rating if line.rating is not None else product.rating if product and product.rating is not None
+            else cached.avg_rating if cached else None))
     return replace(basket, lines=tuple(lines))
 
 

@@ -27,11 +27,11 @@ export function basketEditing(state, queue, targetId, optimistic = {}, products 
     if (edit.target !== targetId) continue
     const { pending_quantity: _quantity, pending_kind: _kind, ...current } = lines.get(sku) || {}
     const quantity = current.quantity ?? 0
-    lines.set(sku, quantity === edit.quantity ? current : { ...known({ name: edit.name, image_url: edit.image_url, pack: edit.pack, offers: edit.offers, category: edit.category, price: edit.price }), ...known(metadata.get(sku) || {}), ...current, sku,
+    lines.set(sku, quantity === edit.quantity ? current : { ...known({ name: edit.name, image_url: edit.image_url, pack: edit.pack, offers: edit.offers, category: edit.category, price: edit.price, rating: edit.rating }), ...known(metadata.get(sku) || {}), ...current, sku,
       quantity, pending_quantity: edit.quantity, pending_kind: pendingKind(quantity, edit.quantity) })
   }
   return [...lines.values()].filter((line) => line.quantity > 0 || line.pending_quantity > 0).map((line) => {
     const product = products[line.sku] || {}
-    return { ...known({ name: product.name, image_url: product.image_url, pack: product.pack, offers: product.offers, category: product.category, price: product.price }), ...known(line) }
+    return { ...known({ name: product.name, image_url: product.image_url, pack: product.pack, offers: product.offers, category: product.category, price: product.price, rating: product.rating }), ...known(line) }
   })
 }

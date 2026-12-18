@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { IconArrowLeft, IconCircleCheck, IconSearch, IconX, IconZoomIn } from '@tabler/icons-react'
 import { request } from './api.js'
 import ProductImage from './ProductImage.jsx'
+import Rating from './Rating.jsx'
 import Quantity from './Quantity.jsx'
 import { ToastMessage } from './Toasts.jsx'
 import { dealSummary } from './offerDeal.js'
@@ -142,7 +143,7 @@ export function OfferPage({ offer, lines, locked, canEdit, selection, targetId, 
             return <article className={`basket-line ${picked ? 'is-chosen' : ''}`} key={product.sku}>
               <button type="button" className="offer-image-button" aria-label={`Enlarge photo of ${product.name}`} disabled={!product.image_url} onClick={() => setZoom(product)}><ProductImage src={product.image_url} />{product.image_url && <span className="offer-image-zoom" aria-hidden="true"><IconZoomIn size={14} /></span>}</button>
               <div className="product-information">
-                <h3>{product.name}{product.pack && <> <span className="basket-pack">{product.pack}</span></>}</h3>
+                <h3>{product.name}{product.pack && <> <span className="basket-pack">{product.pack}</span></>}<Rating value={product.rating} count={product.ratings_count} /></h3>
                 {product.in_stock === false && <p className="offer-stock">Out of stock</p>}
                 <div className="line-bottom">
                   <p className="line-price"><strong>{money(product.price)}</strong>{priced(product.unit_price) != null && <small>{money(product.unit_price)}{product.unit_basis ? ` / ${product.unit_basis}` : ''}</small>}{inBasket > 0 && <small>{inBasket} in basket</small>}</p>

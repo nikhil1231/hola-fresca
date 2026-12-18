@@ -616,3 +616,6 @@ html.keyboard-open .toast-region { bottom: 12px; }
   .offer-sort select { flex: 1; }
   .deal-bar { padding: 10px 12px; top: 6px; }
 }
+.rating { color: var(--muted); white-space: nowrap; align-items: center; gap: 2px; margin-left: 6px; font: 600 13px/1 DM Sans,sans-serif; display: inline-flex; vertical-align: 1px; }
+.rating svg { color: #e2a400; }
+.product-details-pack .rating { font-size: 14px; }
